@@ -3,31 +3,1434 @@
  * Program: ParsVT CRM Requirements Checker
  * Developer: Hamid Rabiei, Mohammad Hadadpour
  * Release: 1402-03-05
- * Update: 1404-07-12
+ * Update: 1405-10-07
+ * Copyright (C) 2026 ParsVT
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
  ******************************************/
+// Capture the real settings before silencing output, so the checks below
+// report the server configuration instead of this script's own overrides.
+$GLOBALS["PARSVT_CHECKER_ORIGINAL_ERROR_REPORTING"] = error_reporting();
+$GLOBALS["PARSVT_CHECKER_ORIGINAL_DISPLAY_ERRORS"] = ini_get("display_errors");
 ini_set("display_errors", "Off");
 error_reporting(0);
-session_start();
-if (isset($_REQUEST["action"]) && $_REQUEST["action"] == "reset") {
+/*
+ * ParsVT Requirements Checker
+ * Copyright (C) 2026 ParsVT. Developers: Hamid Rabiei, Mohammad Hadadpour.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+class ParsVT_Check_Requirements {
+    public static $displayCapacity = true;
+    // Kept in sync with ParsVT_Configuration_Model::$latest_ioncube.
+    public static $latest_ioncube = "15.5.0";
+    public static $yes = '<svg viewBox="0 0 448 512" class="check" aria-hidden="true" focusable="false"><use href="#icon-check" xlink:href="#icon-check"></use></svg>';
+    public static $no = '<svg viewBox="0 0 384 512" class="xmark" aria-hidden="true" focusable="false"><use href="#icon-xmark" xlink:href="#icon-xmark"></use></svg>';
+
+    // Supported PHP range, aligned with the current ParsVT Configuration model
+    // (PHP row max is 8.3.38 there; recommended series is picked dynamically).
+    private static $phpMin = "7.4.0";
+    private static $phpMax = "8.3.38";
+
+    /*
+    Errors level.
+    @var string[]
+    */
+
+    private static $levelNames = [
+        E_ERROR => "E_ERROR",
+        E_WARNING => "E_WARNING",
+        E_PARSE => "E_PARSE",
+        E_NOTICE => "E_NOTICE",
+        E_STRICT => "E_STRICT",
+        E_CORE_ERROR => "E_CORE_ERROR",
+        E_CORE_WARNING => "E_CORE_WARNING",
+        E_COMPILE_ERROR => "E_COMPILE_ERROR",
+        E_COMPILE_WARNING => "E_COMPILE_WARNING",
+        E_USER_ERROR => "E_USER_ERROR",
+        E_USER_WARNING => "E_USER_WARNING",
+        E_USER_NOTICE => "E_USER_NOTICE",
+        E_RECOVERABLE_ERROR => "E_RECOVERABLE_ERROR",
+        E_DEPRECATED => "E_DEPRECATED",
+        E_USER_DEPRECATED => "E_USER_DEPRECATED",
+        //E_ALL => "E_ALL",
+    ];
+
+    /*
+    List of libraries.
+    @var array
+    */
+
+    public static $library = [
+        "IMAP" => [
+            "type" => "f",
+            "name" => "imap_open",
+            "mandatory" => true,
+        ],
+        "Zlib" => [
+            "type" => "f",
+            "name" => "gzinflate",
+            "mandatory" => true,
+        ],
+        "OpenSSL" => [
+            "type" => "e",
+            "name" => "openssl",
+            "mandatory" => true,
+        ],
+        "cURL" => [
+            "type" => "e",
+            "name" => "curl",
+            "mandatory" => true,
+        ],
+        "GD" => [
+            "type" => "e",
+            "name" => "gd",
+            "mandatory" => true,
+        ],
+        "XML" => [
+            "type" => "e",
+            "name" => "xml",
+            "mandatory" => true,
+        ],
+        "JSON" => [
+            "type" => "e",
+            "name" => "json",
+            "mandatory" => true,
+        ],
+        "Session" => [
+            "type" => "e",
+            "name" => "session",
+            "mandatory" => true,
+        ],
+        "DOM" => [
+            "type" => "e",
+            "name" => "dom",
+            "mandatory" => true,
+        ],
+        "Zip" => [
+            "type" => "e",
+            "name" => "zip",
+            "mandatory" => true,
+        ],
+        "Multibyte" => [
+            "type" => "e",
+            "name" => "mbstring",
+            "mandatory" => true,
+        ],
+        "SOAP" => [
+            "type" => "e",
+            "name" => "soap",
+            "mandatory" => true,
+        ],
+        "Fileinfo" => [
+            "type" => "e",
+            "name" => "fileinfo",
+            "mandatory" => true,
+        ],
+        "iconv" => [
+            "type" => "e",
+            "name" => "iconv",
+            "mandatory" => true,
+        ],
+        "Exif" => [
+            "type" => "f",
+            "name" => "exif_read_data",
+            "mandatory" => false,
+        ],
+        "LDAP" => [
+            "type" => "f",
+            "name" => "ldap_connect",
+            "mandatory" => false,
+        ],
+        "Sockets" => [
+            "type" => "f",
+            "name" => "fsockopen",
+            "mandatory" => false,
+        ],
+    ];
+
+    private static function getStabilitIniConf() {
+        // Aligned with ParsVT_Configuration_Model::getStabilitIniConf():
+        // execution/input/socket timeouts are always recommended at 600.
+        $time_limit = 600;
+
+        // Recommended PHP series follows the current PHP version, exactly as
+        // in the Configuration model. validatePhp() separately enforces the
+        // supported range [phpMin, phpMax].
+        if (version_compare(PHP_VERSION, "5.6.0") >= 0 && version_compare(PHP_VERSION, "7.4.33") <= 0) {
+            $phpRecommended = "7.4.x";
+        } elseif (version_compare(PHP_VERSION, "7.4.33") > 0) {
+            $phpRecommended = "8.3.x";
+        } else {
+            $phpRecommended = "5.6.x";
+        }
+
+        $directiveValues = [
+            "PHP" => [
+                "recommended" => $phpRecommended,
+                "help" => "LBL_PHP_HELP_TEXT",
+                "fn" => "validatePhp",
+                "max" => self::$phpMax,
+            ],
+            "ionCube loader" => [
+                "recommended" => self::$latest_ioncube,
+                "help" => "LBL_IONCUBE_HELP_TEXT",
+                "fn" => "validateIonCube",
+            ],
+            "Encoder version" => [
+                "recommended" => false,
+                "help" => "LBL_INSTALLED_VERSION_HELP_TEXT",
+                "fn" => "validateIonCubeInstalledVersion",
+            ],
+            "error_reporting" => [
+                "recommended" => "E_ALL & ~E_WARNING & ~E_NOTICE & ~E_DEPRECATED & ~E_STRICT",
+                "help" => "LBL_ERROR_REPORTING_HELP_TEXT",
+                "fn" => "validateErrorReporting",
+            ],
+            "output_buffering" => [
+                "recommended" => "4096",
+                "help" => "LBL_OUTPUT_BUFFERING_HELP_TEXT",
+                "fn" => "validateOnOffInt",
+            ],
+            "max_execution_time" => [
+                "recommended" => $time_limit,
+                "help" => "LBL_MAX_EXECUTION_TIME_HELP_TEXT",
+                "fn" => "validateGreater",
+            ],
+            "max_input_time" => [
+                "recommended" => $time_limit,
+                "help" => "LBL_MAX_INPUT_TIME_HELP_TEXT",
+                "fn" => "validateGreater",
+            ],
+            "default_socket_timeout" => [
+                "recommended" => $time_limit,
+                "help" => "LBL_DEFAULT_SOCKET_TIMEOUT_HELP_TEXT",
+                "fn" => "validateGreater",
+            ],
+            "memory_limit" => [
+                "recommended" => "512 MB",
+                "help" => "LBL_MEMORY_LIMIT_HELP_TEXT",
+                "fn" => "validateGreaterMb",
+            ],
+            "log_errors" => [
+                "recommended" => "On",
+                "help" => "LBL_LOG_ERRORS_HELP_TEXT",
+                "fn" => "validateOnOff",
+            ],
+            "file_uploads" => [
+                "recommended" => "On",
+                "help" => "LBL_FILE_UPLOADS_HELP_TEXT",
+                "fn" => "validateOnOff",
+            ],
+            "short_open_tag" => [
+                "recommended" => "On",
+                "help" => "LBL_SHORT_OPEN_TAG_HELP_TEXT",
+                "fn" => "validateOnOff",
+            ],
+            "post_max_size" => [
+                "recommended" => "128 MB",
+                "help" => "LBL_POST_MAX_SIZE_HELP_TEXT",
+                "fn" => "validateGreaterMb",
+            ],
+            "upload_max_filesize" => [
+                "recommended" => "128 MB",
+                "help" => "LBL_UPLOAD_MAX_FILESIZE_HELP_TEXT",
+                "fn" => "validateGreaterMb",
+            ],
+            "max_input_vars" => [
+                "recommended" => "10000",
+                "help" => "LBL_MAX_INPUT_VARS_HELP_TEXT",
+                "fn" => "validateGreater",
+            ],
+            "zlib.output_compression" => [
+                "recommended" => "Off",
+                "help" => "LBL_ZLIB_OUTPUT_COMPRESSION_HELP_TEXT",
+                "fn" => "validateOnOff",
+            ],
+            "session.auto_start" => [
+                "recommended" => "Off",
+                "help" => "LBL_SESSION_AUTO_START_HELP_TEXT",
+                "fn" => "validateOnOff",
+            ],
+            "session.gc_maxlifetime" => [
+                "recommended" => "21600",
+                "help" => "LBL_SESSION_GC_MAXLIFETIME_HELP_TEXT",
+                "fn" => "validateGreater",
+            ],
+            "session.gc_divisor" => [
+                "recommended" => "1000",
+                "help" => "LBL_SESSION_GC_DIVISOR_HELP_TEXT",
+                "fn" => "validateGreater",
+            ],
+            "session.gc_probability" => [
+                "recommended" => "1",
+                "help" => "LBL_SESSION_GC_PROBABILITY_HELP_TEXT",
+                "fn" => "validateEqual",
+            ],
+            "mbstring.func_overload" => [
+                "recommended" => "Off",
+                "help" => "LBL_MBSTRING_FUNC_OVERLOAD_HELP_TEXT",
+                "fn" => "validateOnOff",
+            ], //Roundcube
+            "date.timezone" => [
+                "recommended" => false,
+                "fn" => "validateTimezone",
+            ], //Roundcube
+            "allow_url_fopen" => [
+                "recommended" => "On",
+                "help" => "LBL_ALLOW_URL_FOPEN_HELP_TEXT",
+                "fn" => "validateOnOff",
+            ], //Roundcube
+            "disable_functions" => [
+                "recommended" => "",
+                "help" => "LBL_DISABLE_FUNCTION_HELP_TEXT",
+                "fn" => "validateDisableFunctions",
+            ], //Roundcube
+        ];
+        if (extension_loaded("suhosin")) {
+            $directiveValues["suhosin.session.encrypt"] = [
+                "recommended" => "Off",
+                "fn" => "validateOnOff",
+            ]; //Roundcube
+            $directiveValues["suhosin.request.max_vars"] = [
+                "recommended" => "5000",
+                "fn" => "validateGreater",
+            ];
+            $directiveValues["suhosin.post.max_vars"] = [
+                "recommended" => "5000",
+                "fn" => "validateGreater",
+            ];
+            $directiveValues["suhosin.post.max_value_length"] = [
+                "recommended" => "1500000",
+                "fn" => "validateGreater",
+            ];
+        }
+        return $directiveValues;
+    }
+
+    public static function getLibrary() {
+        foreach (static::$library as $k => $v) {
+            $status = false;
+            if ($v["type"] == "f") {
+                $status = function_exists($v["name"]);
+            } elseif ($v["type"] == "e") {
+                $status = extension_loaded($v["name"]);
+            }
+            static::$library[$k]["status"] = $status ? "Yes" : "No";
+        }
+        return static::$library;
+    }
+
+    /*
+    @param $onlyError
+    @return array
+    */
+
+    public static function getStabilityConf($onlyError = false) {
+        $ini = static::getPhpIniConf();
+        $conf = static::getStabilitIniConf();
+        foreach ($conf as $key => &$value) {
+            // Synthetic keys (PHP, ionCube loader, Encoder version) are not
+            // present in ini_get_all(); missing directives (e.g.
+            // mbstring.func_overload, removed in PHP 8) fall back to "".
+            $value["current"] = $ini[$key] ?? "";
+            if (isset($value["fn"])) {
+                $value = call_user_func_array([__CLASS__, $value["fn"]], [$value, false]);
+                unset($value["fn"]);
+            }
+        }
+        unset($value);
+        if ($onlyError) {
+            foreach ($conf as $key => $value) {
+                if (empty($value["incorrect"])) {
+                    unset($conf[$key]);
+                }
+            }
+        }
+        return $conf;
+    }
+
+    public static function isHttpsRequest() {
+        if (isset($_SERVER["HTTPS"]) && !in_array(strtolower((string)$_SERVER["HTTPS"]), ["", "0", "off", "false"], true)) {
+            return true;
+        }
+        if (isset($_SERVER["SERVER_PORT"]) && (int)$_SERVER["SERVER_PORT"] === 443) {
+            return true;
+        }
+        if (!empty($_SERVER["HTTP_X_FORWARDED_PROTO"])) {
+            $proto = strtolower(trim((string)explode(",", (string)$_SERVER["HTTP_X_FORWARDED_PROTO"])[0]));
+            return $proto === "https";
+        }
+        return false;
+    }
+
+    private static function iniBoolValue($val) {
+        if (is_bool($val)) {
+            return $val;
+        }
+        if ($val === null) {
+            return false;
+        }
+        if (is_numeric($val)) {
+            return (float)$val != 0.0;
+        }
+        $text = strtolower(trim((string)$val));
+        if (in_array($text, ["on", "true", "yes", "1"], true)) {
+            return true;
+        }
+        if (in_array($text, ["off", "false", "no", "0", ""], true)) {
+            return false;
+        }
+        return (bool)$text;
+    }
+
+    /*
+    Fetch this script's own HTTP response headers with an isolated stream
+    context and a probe flag, so the probe request does not recurse.
+    Returns an array with UPPERCASE keys, or null when the headers are
+    unavailable (CLI, invalid Host, non-2xx/3xx status, TLS failure).
+    */
+
+    private static function fetchOwnHeaders() {
+        if (isset($_GET["__parsvt_headers_probe"])) {
+            return [];
+        }
+        // The built-in CLI server is single-threaded on Windows: a probe
+        // request would only queue behind this one and burn the timeout.
+        if (PHP_SAPI === "cli-server") {
+            return null;
+        }
+        $host = $_SERVER["HTTP_HOST"] ?? "";
+        $scriptName = $_SERVER["SCRIPT_NAME"] ?? "";
+        if ($host === "" || $scriptName === "") {
+            return null;
+        }
+        // The Host header is client-controlled; only accept a plain host,
+        // an IPv4/hostname, or a bracketed IPv6 literal, each with an optional
+        // port, so the probe can never turn into a request to an arbitrary URL.
+        if (!preg_match('/^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.\-]+)(:[0-9]{1,5})?$/', $host)) {
+            return null;
+        }
+        if ($scriptName[0] !== "/") {
+            $scriptName = "/" . $scriptName;
+        }
+        $scheme = self::isHttpsRequest() ? "https" : "http";
+        $url = $scheme . "://" . $host . $scriptName . "?__parsvt_headers_probe=1";
+        $makeContext = function ($verify) {
+            return stream_context_create([
+                "http" => [
+                    "timeout" => 3,
+                    "follow_location" => 0,
+                    "ignore_errors" => true,
+                ],
+                "ssl" => [
+                    "verify_peer" => $verify,
+                    "verify_peer_name" => $verify,
+                ],
+            ]);
+        };
+        $rqheaders = @get_headers($url, 1, $makeContext(true));
+        if ($rqheaders === false && strpos($url, "https://") === 0) {
+            // Self-signed/local certificates are common on the servers this
+            // tool inspects; retry once without verification for this probe
+            // only (the global default context is never touched).
+            $rqheaders = @get_headers($url, 1, $makeContext(false));
+        }
+        if (!$rqheaders || !isset($rqheaders[0]) || !is_string($rqheaders[0])) {
+            return null;
+        }
+        if (!preg_match('#^HTTP/\d\.\d\s+[23]\d\d\b#', $rqheaders[0])) {
+            return null;
+        }
+        $headers = [];
+        foreach (array_change_key_case($rqheaders, CASE_UPPER) as $name => $value) {
+            if (is_numeric($name)) {
+                continue;
+            }
+            if (is_array($value)) {
+                $value = (string)end($value);
+            }
+            $headers[$name] = trim((string)$value);
+        }
+        return $headers;
+    }
+
+    /*
+    @param $onlyError
+    @return array
+    */
+
+    public static function getSecurityConf($onlyError = false) {
+        // The entry scripts turn display_errors off to keep the page clean;
+        // report the value captured before that override when available.
+        $displayErrors = $GLOBALS["PARSVT_CHECKER_ORIGINAL_DISPLAY_ERRORS"] ?? ini_get("display_errors");
+        $isHttps = self::isHttpsRequest();
+        $directiveValues = [
+            "display_errors" => [
+                "recommended" => "Off",
+                "help" => "LBL_DISPLAY_ERRORS_HELP_TEXT",
+                "current" => static::getFlag($displayErrors),
+                "status" => self::iniBoolValue($displayErrors),
+            ],
+            "HTTPS" => [
+                "recommended" => "On",
+                "help" => "LBL_HTTPS_HELP_TEXT",
+                "current" => static::getFlag($isHttps),
+                "status" => !$isHttps,
+            ],
+            "session.use_strict_mode" => [
+                "recommended" => "On",
+                "help" => "LBL_SESSION_USE_STRICT_MODE_HELP_TEXT",
+                "current" => static::getFlag(ini_get("session.use_strict_mode")),
+                "status" => !self::iniBoolValue(ini_get("session.use_strict_mode")),
+            ],
+            "session.use_trans_sid" => [
+                "recommended" => "Off",
+                "help" => "LBL_SESSION_USE_TRANS_SID_HELP_TEXT",
+                "current" => static::getFlag(ini_get("session.use_trans_sid")),
+                "status" => self::iniBoolValue(ini_get("session.use_trans_sid")),
+            ],
+            "session.cookie_httponly" => [
+                "recommended" => "On",
+                "help" => "LBL_SESSION_COOKIE_HTTPONLY_HELP_TEXT",
+                "current" => static::getFlag(ini_get("session.cookie_httponly")),
+                "status" => !self::iniBoolValue(ini_get("session.cookie_httponly")),
+            ],
+            "session.use_only_cookies" => [
+                "recommended" => "On",
+                "help" => "LBL_SESSION_USE_ONLY_COOKIES_HELP_TEXT",
+                "current" => static::getFlag(ini_get("session.use_only_cookies")),
+                "status" => !self::iniBoolValue(ini_get("session.use_only_cookies")),
+            ],
+            "expose_php" => [
+                "recommended" => "Off",
+                "help" => "LBL_EXPOSE_PHP_HELP_TEXT",
+                "current" => static::getFlag(ini_get("expose_php")),
+                "status" => self::iniBoolValue(ini_get("expose_php")),
+            ],
+            "session.cookie_secure" => [
+                "recommended" => $isHttps ? "On" : "Off",
+                "help" => "LBL_SESSION_COOKIE_SECURE_HELP_TEXT",
+                "current" => static::getFlag(ini_get("session.cookie_secure")),
+                "status" => $isHttps ? !self::iniBoolValue(ini_get("session.cookie_secure")) : self::iniBoolValue(ini_get("session.cookie_secure")),
+            ],
+            "Header: X-Frame-Options" => [
+                "recommended" => "SAMEORIGIN",
+                "help" => "LBL_HEADER_X_FRAME_OPTIONS_HELP_TEXT",
+                "current" => "?",
+            ],
+            "Header: X-XSS-Protection" => [
+                "recommended" => "1; mode=block",
+                "help" => "LBL_HEADER_X_XSS_PROTECTION_HELP_TEXT",
+                "current" => "?",
+            ],
+            "Header: X-Content-Type-Options" => [
+                "recommended" => "nosniff",
+                "help" => "LBL_HEADER_X_CONTENT_TYPE_OPTIONS_HELP_TEXT",
+                "current" => "?",
+            ],
+            "Header: X-Robots-Tag" => [
+                "recommended" => "none",
+                "help" => "LBL_HEADER_X_ROBOTS_TAG_HELP_TEXT",
+                "current" => "?",
+            ],
+            "Header: X-Permitted-Cross-Domain-Policies" => [
+                "recommended" => "none",
+                "help" => "LBL_HEADER_X_PERMITTED_CROSS_DOMAIN_POLICIES_HELP_TEXT",
+                "current" => "?",
+            ],
+            "Header: X-Powered-By" => [
+                "recommended" => "",
+                "help" => "LBL_HEADER_X_POWERED_BY_HELP_TEXT",
+                "current" => "?",
+            ],
+            "Header: Server" => [
+                "recommended" => "",
+                "help" => "LBL_HEADER_SERVER_HELP_TEXT",
+                "current" => "?",
+            ],
+            "Header: Expect-CT" => [
+                "recommended" => "enforce; max-age=3600",
+                "help" => "LBL_HEADER_EXPECT_CT_HELP_TEXT",
+                "current" => "?",
+            ],
+            "Header: Referrer-Policy" => [
+                "recommended" => "same-origin",
+                "help" => "LBL_HEADER_REFERRER_POLICY_HELP_TEXT",
+                "current" => "?",
+            ],
+            "Header: Strict-Transport-Security" => [
+                "recommended" => "max-age=31536000; includeSubDomains; preload",
+                "help" => "LBL_HEADER_STRICT_TRANSPORT_SECURITY_HELP_TEXT",
+                "current" => "?",
+            ],
+        ];
+
+        $headers = self::fetchOwnHeaders();
+        if ($headers === null) {
+            // Headers could not be observed (CLI, TLS failure, ...): hide the
+            // header rows instead of reporting them as missing/failing.
+            foreach (array_keys($directiveValues) as $key) {
+                if (strpos($key, "Header: ") === 0) {
+                    unset($directiveValues[$key]);
+                }
+            }
+        } else {
+            $headerChecks = [
+                "X-FRAME-OPTIONS" => ["Header: X-Frame-Options", "sameorigin"],
+                "X-XSS-PROTECTION" => ["Header: X-XSS-Protection", "1; mode=block"],
+                "X-CONTENT-TYPE-OPTIONS" => ["Header: X-Content-Type-Options", "nosniff"],
+                "X-ROBOTS-TAG" => ["Header: X-Robots-Tag", "none"],
+                "X-PERMITTED-CROSS-DOMAIN-POLICIES" => ["Header: X-Permitted-Cross-Domain-Policies", "none"],
+                "X-POWERED-BY" => ["Header: X-Powered-By", ""],
+                "SERVER" => ["Header: Server", ""],
+                "REFERRER-POLICY" => ["Header: Referrer-Policy", "same-origin"],
+                "EXPECT-CT" => ["Header: Expect-CT", "enforce; max-age=3600"],
+                "STRICT-TRANSPORT-SECURITY" => ["Header: Strict-Transport-Security", "max-age=31536000; includesubdomains; preload"],
+            ];
+            foreach ($headerChecks as $headerName => $check) {
+                list($directiveKey, $expected) = $check;
+                if ($headerName === "STRICT-TRANSPORT-SECURITY" && !$isHttps && !isset($headers[$headerName])) {
+                    // HSTS is only meaningful (and only honored) over HTTPS;
+                    // flagging it on a plain-HTTP deployment is noise. The
+                    // HTTPS row above already reports the missing TLS.
+                    $directiveValues[$directiveKey]["current"] = "(requires HTTPS)";
+                    $directiveValues[$directiveKey]["status"] = false;
+                } elseif (isset($headers[$headerName])) {
+                    $current = $headers[$headerName];
+                    $directiveValues[$directiveKey]["current"] = $current;
+                    $directiveValues[$directiveKey]["status"] = strtolower(trim($current)) !== $expected;
+                } elseif ($expected === "") {
+                    $directiveValues[$directiveKey]["current"] = "(absent)";
+                    $directiveValues[$directiveKey]["status"] = false;
+                } else {
+                    $directiveValues[$directiveKey]["current"] = "(missing)";
+                    $directiveValues[$directiveKey]["status"] = true;
+                }
+            }
+        }
+
+        if ($onlyError) {
+            foreach ($directiveValues as $key => $value) {
+                if (empty($value["status"])) {
+                    unset($directiveValues[$key]);
+                }
+            }
+        }
+        return $directiveValues;
+    }
+
+    /*
+    Connect to MySQL without leaking exceptions (PHP 8.1+ mysqli throws by
+    default) and with a sane connect timeout.
+    @return array [bool $success, mysqli|null $connection, string $error]
+    */
+
+    public static function connectDatabase($hostname, $username, $password, $database) {
+        if (!extension_loaded("mysqli")) {
+            return [false, null, "The mysqli extension is not loaded."];
+        }
+        mysqli_report(MYSQLI_REPORT_OFF);
+        $host = trim((string)$hostname);
+        $port = null;
+        // Accept "host:port" and "[ipv6]:port" as entered in the form or in
+        // vtiger's db_server setting; mysqli itself does not parse the port.
+        if (preg_match('/^\[([^\]]+)\]:([0-9]{1,5})$/', $host, $m)) {
+            $host = $m[1];
+            $port = (int)$m[2];
+        } elseif (substr_count($host, ":") === 1 && preg_match('/^(.+):([0-9]{1,5})$/', $host, $m)) {
+            $host = $m[1];
+            $port = (int)$m[2];
+        }
+        $con = mysqli_init();
+        if ($con) {
+            $con->options(MYSQLI_OPT_CONNECT_TIMEOUT, 5);
+            if (@$con->real_connect($host, (string)$username, (string)$password, (string)$database, $port)) {
+                @$con->set_charset("utf8mb4");
+                return [true, $con, ""];
+            }
+            $error = $con->connect_error ? (string)$con->connect_error : "Unknown connection error.";
+            $con->close();
+            return [false, null, $error];
+        }
+        return [false, null, (string)mysqli_connect_error()];
+    }
+
+    public static function GetDBStatus($con) {
+        $database = (string)($_SESSION["database"] ?? "");
+        $default_collation_name = "Unknown";
+        $default_character_set_name = "";
+        $stmt = @mysqli_prepare($con, "SELECT default_collation_name, default_character_set_name FROM information_schema.SCHEMATA WHERE schema_name = ?");
+        if (!$stmt) {
+            return [true, "Unknown"];
+        }
+        $stmt->bind_param("s", $database);
+        if (!$stmt->execute()) {
+            $stmt->close();
+            return [true, "Unknown"];
+        }
+        $result = $stmt->get_result();
+        if ($result) {
+            while ($row = $result->fetch_assoc()) {
+                $default_collation_name = (string)$row["default_collation_name"];
+                $default_character_set_name = (string)$row["default_character_set_name"];
+            }
+            $result->free();
+        }
+        $stmt->close();
+        if ($default_character_set_name === "") {
+            return [true, "Unknown"];
+        }
+        if (in_array($default_character_set_name, ["utf8", "utf8mb3", "utf8mb4"]) && in_array($default_collation_name, ["utf8_general_ci", "utf8_unicode_ci", "utf8_persian_ci", "utf8mb3_general_ci", "utf8mb3_unicode_ci", "utf8mb3_persian_ci", "utf8mb4_general_ci", "utf8mb4_unicode_ci", "utf8mb4_persian_ci"])) {
+            return [false, $default_collation_name];
+        } elseif ($default_character_set_name == "utf8mb4") {
+            return [false, $default_collation_name];
+        } else {
+            return [true, $default_collation_name];
+        }
+    }
+
+    /*
+    @param type $onlyError
+    @return bool
+    */
+
+    public static function getDbConf($con, $onlyError = false) {
+        $dbstatus = self::GetDBStatus($con);
+        // mysqli::stat() is a method, not a property (the old code, copied
+        // from the PearDatabase-based model, read it as a property and
+        // raised "Undefined property: mysqli::$stat" on PHP 8).
+        $serverStat = method_exists($con, "stat") ? @$con->stat() : "";
+        if (!is_string($serverStat)) {
+            $serverStat = "";
+        }
+        $directiveValues = [
+            "Database engine" => [
+                "recommended" => false,
+                "current" => "mysql",
+                "help" => "LBL_DB_DRIVER_HELP_TEXT",
+            ],
+            "Engine version" => [
+                "recommended" => false,
+                "current" => $con->server_info,
+            ],
+            "Client version" => [
+                "recommended" => false,
+                "current" => $con->client_info,
+            ],
+            "Connection status" => [
+                "recommended" => false,
+                "current" => $con->host_info,
+            ],
+            "Server information" => [
+                "recommended" => false,
+                "current" => $serverStat,
+            ],
+            "Database collation" => [
+                "recommended" => "utf8mb4_unicode_ci",
+                "current" => $dbstatus[1],
+                "status" => $dbstatus[0],
+            ],
+        ];
+        if ($serverStat === "") {
+            unset($directiveValues["Server information"]);
+        }
+        $directiveValues = array_merge($directiveValues, [
+            "innodb_lock_wait_timeout" => [
+                "recommended" => "600",
+                "help" => "LBL_INNODB_LOCK_WAIT_TIMEOUT_HELP_TEXT",
+            ],
+            "wait_timeout" => [
+                "recommended" => "600",
+                "help" => "LBL_WAIT_TIMEOUT_HELP_TEXT",
+            ],
+            "interactive_timeout" => [
+                "recommended" => "600",
+                "help" => "LBL_INTERACTIVE_TIMEOUT_HELP_TEXT",
+            ],
+            "sql_mode" => [
+                "recommended" => "NO_ENGINE_SUBSTITUTION",
+                "help" => "LBL_SQL_MODE_HELP_TEXT",
+            ],
+            "log_bin_trust_function_creators" => [
+                "recommended" => "On",
+                "help" => "LBL_LOG_BIN_TRUST_FUNCTION_CREATORS_HELP_TEXT",
+            ],
+            "max_allowed_packet" => [
+                "recommended" => "16 MB",
+                "help" => "LBL_MAX_ALLOWED_PACKET_HELP_TEXT",
+            ],
+            "log_error" => [
+                "recommended" => false,
+            ],
+            "max_connections" => [
+                "recommended" => false,
+            ],
+            "thread_cache_size" => [
+                "recommended" => false,
+            ],
+            "key_buffer_size" => [
+                "recommended" => false,
+            ],
+            "query_cache_size" => [
+                "recommended" => false,
+            ],
+            "tmp_table_size" => [
+                "recommended" => false,
+            ],
+            "max_heap_table_size" => [
+                "recommended" => false,
+            ],
+            "innodb_file_per_table" => [
+                "recommended" => "On",
+                "help" => "LBL_INNODB_FILE_PER_TABLE_HELP_TEXT",
+            ],
+            "innodb_stats_on_metadata" => [
+                "recommended" => "Off",
+                "help" => "LBL_INNODB_STATS_ON_METADATA_HELP_TEXT",
+            ],
+            "innodb_buffer_pool_instances" => [
+                "recommended" => false,
+            ],
+            "innodb_buffer_pool_size" => [
+                "recommended" => false,
+            ],
+            "innodb_log_file_size" => [
+                "recommended" => false,
+            ],
+            "innodb_io_capacity_max" => [
+                "recommended" => false,
+            ],
+        ]);
+        $conf = [];
+        // Only fetch the variables this report actually uses instead of the
+        // full SHOW VARIABLES output (hundreds of rows on modern servers).
+        $wantedVars = ["max_allowed_packet", "key_buffer_size", "query_cache_size", "tmp_table_size", "max_heap_table_size", "innodb_buffer_pool_size", "innodb_log_file_size", "innodb_lock_wait_timeout", "wait_timeout", "interactive_timeout", "sql_mode", "log_error", "max_connections", "thread_cache_size", "innodb_buffer_pool_instances", "innodb_io_capacity_max", "innodb_file_per_table", "innodb_stats_on_metadata", "tx_isolation", "transaction_isolation", "log_bin_trust_function_creators"];
+        $result = @mysqli_query($con, "SHOW VARIABLES WHERE Variable_name IN ('" . implode("','", $wantedVars) . "')");
+        if ($result) {
+            while ($row = mysqli_fetch_array($result, MYSQLI_ASSOC)) {
+                $name = $row["Variable_name"] ?? ($row["variable_name"] ?? null);
+                if ($name !== null) {
+                    $conf[(string)$name] = (string)($row["Value"] ?? ($row["value"] ?? ""));
+                }
+            }
+            mysqli_free_result($result);
+        }
+        // Byte-sized variables; some (e.g. query_cache_size) were removed in
+        // MySQL 8, so only report the ones this server actually provides.
+        foreach (["max_allowed_packet", "key_buffer_size", "query_cache_size", "tmp_table_size", "max_heap_table_size", "innodb_buffer_pool_size", "innodb_log_file_size"] as $byteVar) {
+            if (isset($conf[$byteVar])) {
+                $directiveValues[$byteVar]["current"] = self::showBytes($conf[$byteVar]);
+            } else {
+                unset($directiveValues[$byteVar]);
+            }
+        }
+        foreach (["innodb_lock_wait_timeout", "wait_timeout", "interactive_timeout", "sql_mode", "log_error", "max_connections", "thread_cache_size", "innodb_buffer_pool_instances", "innodb_io_capacity_max"] as $plainVar) {
+            $directiveValues[$plainVar]["current"] = $conf[$plainVar] ?? "Unknown";
+        }
+        $directiveValues["innodb_file_per_table"]["current"] = isset($conf["innodb_file_per_table"]) ? ucfirst(strtolower($conf["innodb_file_per_table"])) : "Unknown";
+        $directiveValues["innodb_stats_on_metadata"]["current"] = isset($conf["innodb_stats_on_metadata"]) ? ucfirst(strtolower($conf["innodb_stats_on_metadata"])) : "Unknown";
+
+        $username = (string)($_SESSION["username"] ?? "");
+        $pattern = "%" . addcslashes($username, "%_\\") . "%";
+        $log_bin_trust_function_creators_current = "Off";
+        $log_bin_trust_function_creators_status = true;
+        $stmt = @mysqli_prepare($con, "SELECT DISTINCT * FROM information_schema.user_privileges WHERE IS_GRANTABLE = 'YES' AND (PRIVILEGE_TYPE LIKE 'SUPER' OR PRIVILEGE_TYPE LIKE 'CREATE ROUTINE' OR PRIVILEGE_TYPE LIKE 'TRIGGER') AND GRANTEE LIKE ?");
+        if ($stmt) {
+            $stmt->bind_param("s", $pattern);
+            if ($stmt->execute()) {
+                $result2 = $stmt->get_result();
+                if ($result2 && $result2->num_rows > 0) {
+                    $log_bin_trust_function_creators_current = "On";
+                    $log_bin_trust_function_creators_status = false;
+                }
+                if ($result2) {
+                    $result2->free();
+                }
+            }
+            $stmt->close();
+        }
+        if (isset($conf["log_bin_trust_function_creators"])) {
+            $directiveValues["log_bin_trust_function_creators"]["current"] = ucfirst(strtolower($conf["log_bin_trust_function_creators"]));
+            $status = ucfirst(strtolower($conf["log_bin_trust_function_creators"])) === "On" ? false : true;
+            $directiveValues["log_bin_trust_function_creators"]["status"] = ($status === false ? false : $log_bin_trust_function_creators_status);
+        } else {
+            $directiveValues["log_bin_trust_function_creators"]["current"] = $log_bin_trust_function_creators_current;
+            $directiveValues["log_bin_trust_function_creators"]["status"] = $log_bin_trust_function_creators_status;
+        }
+        if (isset($conf["tx_isolation"])) {
+            $directiveValues["tx_isolation"] = ["current" => $conf["tx_isolation"], "recommended" => false];
+        }
+        if (isset($conf["transaction_isolation"])) {
+            $directiveValues["transaction_isolation"] = ["current" => $conf["transaction_isolation"], "recommended" => false];
+        }
+        if (isset($conf["max_allowed_packet"]) && $conf["max_allowed_packet"] < 16777216) {
+            $directiveValues["max_allowed_packet"]["status"] = true;
+        }
+        if (isset($conf["innodb_lock_wait_timeout"]) && $conf["innodb_lock_wait_timeout"] < 600) {
+            $directiveValues["innodb_lock_wait_timeout"]["status"] = true;
+        }
+        if (isset($conf["wait_timeout"]) && $conf["wait_timeout"] < 600) {
+            $directiveValues["wait_timeout"]["status"] = true;
+        }
+        if (isset($conf["interactive_timeout"]) && $conf["interactive_timeout"] < 600) {
+            $directiveValues["interactive_timeout"]["status"] = true;
+        }
+        if (!empty($conf["sql_mode"]) && (strpos($conf["sql_mode"], "STRICT_TRANS_TABLE") !== false || strpos($conf["sql_mode"], "ONLY_FULL_GROUP_BY") !== false)) {
+            $directiveValues["sql_mode"]["status"] = true;
+        }
+        if ($onlyError) {
+            foreach ($directiveValues as $key => $value) {
+                if (empty($value["status"])) {
+                    unset($directiveValues[$key]);
+                }
+            }
+        }
+        return $directiveValues;
+    }
+
+    /*
+    Get system details.
+    @return array
+    */
+
+    public static function getSystemInfo() {
+        $root_directory = getcwd();
+        if ($root_directory === false || $root_directory === "") {
+            $root_directory = __DIR__;
+        }
+        $ini = static::getPhpIniConf();
+        $params = ["Local directory" => $root_directory];
+
+        // When the checker sits in a vtiger root, also show the CRM version.
+        $vtigerVersionFile = null;
+        foreach ([__DIR__ . "/vtigerversion.php", "vtigerversion.php"] as $candidate) {
+            if (file_exists($candidate)) {
+                $vtigerVersionFile = $candidate;
+                break;
+            }
+        }
+        if ($vtigerVersionFile !== null) {
+            $vtiger_current_version = null;
+            $patch_version = null;
+            include $vtigerVersionFile;
+            if (!empty($vtiger_current_version)) {
+                $params["Vtiger version"] = $vtiger_current_version;
+            }
+            if (!empty($patch_version)) {
+                $params["Patch version"] = $patch_version;
+            }
+        }
+
+        if (self::$displayCapacity) {
+            $total = false;
+            $free = false;
+            if (function_exists("disk_total_space") && function_exists("disk_free_space") && is_dir($root_directory)) {
+                $total = @disk_total_space($root_directory);
+                $free = @disk_free_space($root_directory);
+            }
+            if ($total !== false && $free !== false) {
+                $params["Capacity"] = "Total: " . self::showBytes($total) . ", Used: " . self::showBytes($total - $free) . ", Free: " . self::showBytes($free);
+            } else {
+                $params["Capacity"] = "Unknown";
+            }
+        }
+        $params["Operating system"] = function_exists("php_uname") ? php_uname() : "Unknown";
+        if (isset($ini["SAPI"])) {
+            $params["Server API"] = $ini["SAPI"];
+        }
+        if (isset($ini["LOG_FILE"])) {
+            $params["Logs"] = $ini["LOG_FILE"];
+        }
+        if (isset($ini["INI_FILE"])) {
+            $params["PHP configuration"] = $ini["INI_FILE"];
+        }
+        return $params;
+    }
+
+    /*
+    Get php.ini configuration.
+    @return array
+    */
+
+    public static function getPhpIniConf() {
+        $iniAll = @ini_get_all();
+        if (!is_array($iniAll)) {
+            $iniAll = [];
+        }
+        $values = [];
+        foreach (static::getStabilitIniConf() as $key => $value) {
+            if (isset($iniAll[$key])) {
+                $values[$key] = $iniAll[$key]["local_value"];
+            }
+        }
+        $values["PHP"] = PHP_VERSION;
+        $values["SAPI"] = PHP_SAPI;
+        $values["INI_FILE"] = !function_exists("php_ini_loaded_file") || self::exec_disabled("php_ini_loaded_file") ? "Unable to show for security reasons" : @php_ini_loaded_file();
+        $values["INI_FILES"] = !function_exists("php_ini_scanned_files") || self::exec_disabled("php_ini_scanned_files") ? "Unable to show for security reasons" : @php_ini_scanned_files();
+        $values["LOG_FILE"] = $iniAll["error_log"]["local_value"] ?? "";
+        return $values;
+    }
+
+    /*
+    Validate number greater than recommended.
+    @param mixed $row
+    @return mixed
+    */
+
+    public static function validateGreater($row, $isCli) {
+        $current = trim((string)($row["current"] ?? ""));
+        if ($current === "") {
+            $row["incorrect"] = true;
+        } elseif (is_numeric($current)) {
+            $value = (float)$current;
+            // 0 and -1 mean "unlimited" for time-related directives.
+            if ($value > 0 && $value < (float)$row["recommended"]) {
+                $row["incorrect"] = true;
+            }
+        } else {
+            $row["incorrect"] = true;
+        }
+        return $row;
+    }
+
+    /*
+    Validate number in bytes greater than recommended.
+    @param mixed $row
+    @return mixed
+    */
+
+    public static function validateGreaterMb($row, $isCli) {
+        $current = trim((string)($row["current"] ?? ""));
+        if ($current === "-1") {
+            // -1 means "unlimited" (e.g. memory_limit).
+            $row["current"] = "Unlimited";
+        } else {
+            if (self::parseBytes($current) < self::parseBytes($row["recommended"])) {
+                $row["incorrect"] = true;
+            }
+            $row["current"] = self::showBytes($current);
+        }
+        $row["recommended"] = self::showBytes(self::parseBytes($row["recommended"]));
+        return $row;
+    }
+
+    /*
+    Validate on and off values.
+    @param mixed $row
+    @return mixed
+    */
+
+    public static function validateOnOff($row, $isCli) {
+        $current = self::iniBoolValue($row["current"] ?? null);
+        if ($current !== self::iniBoolValue($row["recommended"] ?? "Off")) {
+            $row["incorrect"] = true;
+        }
+        $row["current"] = $current ? "On" : "Off";
+        return $row;
+    }
+
+    /*
+    Validate on, off and int values.
+    @param mixed $row
+    @return mixed
+    */
+
+    public static function validateOnOffInt($row, $isCli) {
+        $current = trim((string)($row["current"] ?? ""));
+        if (!$isCli && strtolower($current) !== "on") {
+            if (!is_numeric($current) || (int)$current < 4096) {
+                $row["incorrect"] = true;
+            }
+        }
+        return $row;
+    }
+
+    /*
+    Validate equal value "recommended == current".
+    @param mixed $row
+    @return mixed
+    */
+
+    public static function validateEqual($row, $isCli) {
+        if ((int)($row["current"] ?? 0) !== (int)$row["recommended"]) {
+            $row["incorrect"] = true;
+        }
+        return $row;
+    }
+
+    /*
+    Validate php version. The displayed "recommended" series is dynamic
+    (see getStabilitIniConf); correctness is judged against the supported
+    range [7.4.0, max], so PHP 8.1/8.2 pass while 8.4+ are flagged.
+    @param mixed $row
+    @return mixed
+    */
+
+    public static function validatePhp($row, $isCli) {
+        $current = (string)($row["current"] ?? PHP_VERSION);
+        $max = (string)($row["max"] ?? self::$phpMax);
+        if (version_compare($current, self::$phpMin, "<") || version_compare($current, $max, ">")) {
+            $row["incorrect"] = true;
+        }
+        return $row;
+    }
+
+    public static function GetIonCubeLoaderVersion() {
+        if (function_exists("ioncube_loader_iversion")) {
+            $version = (int)ioncube_loader_iversion();
+            return sprintf("%d.%d.%d", intdiv($version, 10000), intdiv($version, 100) % 100, $version % 100);
+        }
+        return "Not found!";
+    }
+
+    public static function validateIonCubeInstalledVersion($row, $isCli) {
+        // Mirrors the Configuration model: the relevant value is which PHP
+        // range the installed encoder/loader generation is compatible with.
+        if (version_compare(PHP_VERSION, "7.4.0") >= 0) {
+            $iconcube_version = "7.4";
+            $iconcube_recommended = "Compatible with PHP 7.4.0 and higher";
+        } elseif (version_compare(PHP_VERSION, "5.6.0") >= 0) {
+            $iconcube_version = "5.6";
+            $iconcube_recommended = "Compatible with PHP 5.6.0 to 7.4.33";
+        } else {
+            $iconcube_version = "5.4";
+            $iconcube_recommended = "Compatible with PHP 5.4.0 to 5.4.45";
+        }
+        $row["current"] = "PHP " . $iconcube_version;
+        $row["recommended"] = $iconcube_recommended;
+        return $row;
+    }
+
+    public static function validateIonCube($row, $isCli) {
+        $version = self::GetIonCubeLoaderVersion();
+        $row["current"] = $version;
+        $row["recommended"] = self::$latest_ioncube;
+        if (!function_exists("ioncube_loader_iversion") || version_compare($version, "14.0.0", "<")) {
+            $row["incorrect"] = true;
+        }
+        return $row;
+    }
+
+    /*
+    Validate date timezone.
+    @param mixed $row
+    @return mixed
+    */
+
+    public static function validateTimezone($row, $isCli) {
+        // vtiger's $default_timezone (loaded from config.inc.php by the entry
+        // script) is authoritative when present, mirroring
+        // ParsVT_Configuration_Model::validateTimezone(). Note ini_get()
+        // reports "UTC" when php.ini sets nothing, so the ini value is only
+        // a fallback for the standalone (non-vtiger) deployment.
+        $timezone = trim((string)(($GLOBALS["default_timezone"] ?? "") ?: (ini_get("date.timezone") ?: "")));
+        if ($timezone === "") {
+            $row["current"] = "(not set)";
+            $row["incorrect"] = true;
+            return $row;
+        }
+        $row["current"] = $timezone;
+        try {
+            new DateTimeZone($timezone);
+        } catch (Exception $e) {
+            $row["current"] = "Invalid TimeZone " . $timezone;
+            $row["incorrect"] = true;
+        }
+        return $row;
+    }
+
+    /*
+    Convert error number to string.
+    @param int $value
+    @return string[]
+    */
+
+    public static function error2string($value) {
+        $levels = [];
+        $value = (int)$value;
+        if (($value & E_ALL) == E_ALL) {
+            $levels[] = "E_ALL";
+            $value &= ~E_ALL;
+        }
+        foreach (static::$levelNames as $level => $name) {
+            if (($value & $level) == $level) {
+                $levels[] = $name;
+            }
+        }
+        return $levels;
+    }
+
+    /*
+    Validate error reporting.
+    @param mixed $row
+    @return mixed
+    */
+
+    public static function validateErrorReporting($row, $isCli) {
+        // error_reporting() is always an int; use the value captured by the
+        // entry script before it zeroes reporting to keep the page clean.
+        $original = $GLOBALS["PARSVT_CHECKER_ORIGINAL_ERROR_REPORTING"] ?? error_reporting();
+        $errorReporting = self::error2string((int)$original);
+        if (in_array("E_DEPRECATED", $errorReporting, true) || in_array("E_STRICT", $errorReporting, true) || in_array("E_WARNING", $errorReporting, true) || in_array("E_NOTICE", $errorReporting, true) || in_array("E_ALL", $errorReporting, true)) {
+            $row["incorrect"] = true;
+        }
+        $row["current"] = $errorReporting ? implode(" & ", $errorReporting) : "0";
+        return $row;
+    }
+
+    /*
+    Validate disabled functions.
+    @param mixed $row
+    @return mixed
+    */
+
+    public static function validateDisableFunctions($row, $isCli) {
+        $functions = [
+            "exec",
+            "shell_exec",
+            "system",
+            "ini_set",
+            "passthru",
+            "popen",
+            "curl_exec",
+            "readfile",
+            "eval",
+            "ftp_connect",
+            "php_uname",
+        ];
+        $raw = (string)(@ini_get("disable_functions") ?: "");
+        $disabled = [];
+        foreach (explode(",", $raw) as $item) {
+            $item = trim($item);
+            if ($item !== "") {
+                $disabled[] = $item;
+            }
+        }
+        $row["current"] = implode(" , ", $disabled);
+        foreach ($disabled as $item) {
+            if (in_array(strtolower($item), $functions, true)) {
+                $row["incorrect"] = true;
+            }
+        }
+        return $row;
+    }
+
+    /*
+    Get ini flag.
+    @param mixed $val
+    @return string
+    */
+
+    private static function getFlag($val) {
+        return self::iniBoolValue($val) ? "On" : "Off";
+    }
+
+    public static function getRemoteIP($onlyIP = false) {
+        $address = (string)($_SERVER["REMOTE_ADDR"] ?? "");
+        $remote_ip = [];
+        //Append the NGINX X-Real-IP header, if set
+        if (!empty($_SERVER["HTTP_X_REAL_IP"])) {
+            $remote_ip[] = "X-Real-IP: " . $_SERVER["HTTP_X_REAL_IP"];
+        }
+        //Append the X-Forwarded-For header, if set
+        if (!empty($_SERVER["HTTP_X_FORWARDED_FOR"])) {
+            $remote_ip[] = "X-Forwarded-For: " . $_SERVER["HTTP_X_FORWARDED_FOR"];
+        }
+        if (!empty($remote_ip) && $onlyIP == false) {
+            $address .= "(" . implode(",", $remote_ip) . ")";
+        }
+        return $address;
+    }
+
+    public static function parseBytes($str) {
+        $str = trim((string)$str);
+        if (is_numeric($str)) {
+            return floatval($str);
+        }
+        $bytes = 0.0;
+        if (preg_match("/([0-9\.]+)\s*([a-z]*)/i", $str, $regs)) {
+            $bytes = floatval($regs[1]);
+            switch (strtolower($regs[2])) {
+                case "g":
+                case "gb":
+                    $bytes *= 1073741824;
+                    break;
+                case "m":
+                case "mb":
+                    $bytes *= 1048576;
+                    break;
+                case "k":
+                case "kb":
+                    $bytes *= 1024;
+                    break;
+            }
+        }
+        return floatval($bytes);
+    }
+
+    public static function showBytes($bytes, &$unit = null) {
+        $bytes = self::parseBytes($bytes);
+        if ($bytes < 0) {
+            $unit = "B";
+            return sprintf("%d ", (int)$bytes) . $unit;
+        }
+        if ($bytes >= 1073741824) {
+            $unit = "GB";
+            $gb = $bytes / 1073741824;
+            $str = sprintf($gb >= 10 ? "%d " : "%.1f ", $gb) . $unit;
+        } elseif ($bytes >= 1048576) {
+            $unit = "MB";
+            $mb = $bytes / 1048576;
+            $str = sprintf($mb >= 10 ? "%d " : "%.1f ", $mb) . $unit;
+        } elseif ($bytes >= 1024) {
+            $unit = "KB";
+            $str = sprintf("%d ", round($bytes / 1024)) . $unit;
+        } else {
+            $unit = "B";
+            $str = sprintf("%d ", (int)$bytes) . $unit;
+        }
+        return $str;
+    }
+
+    public static function getMaxUploadSize() {
+        //Find max filesize value
+        $maxFileSize = self::parseBytes((string)(ini_get("upload_max_filesize") ?: ""));
+        $maxPostSize = self::parseBytes((string)(ini_get("post_max_size") ?: ""));
+        if ($maxPostSize > 0 && $maxPostSize < $maxFileSize) {
+            $maxFileSize = $maxPostSize;
+        }
+        return $maxFileSize;
+    }
+
+    public static function exec_disabled($value = "exec") {
+        $raw = (string)(ini_get("disable_functions") ?: "");
+        $disabled = [];
+        foreach (explode(",", $raw) as $item) {
+            $item = strtolower(trim($item));
+            if ($item !== "") {
+                $disabled[] = $item;
+            }
+        }
+        return in_array(strtolower((string)$value), $disabled, true);
+    }
+}
+$isHttps = ParsVT_Check_Requirements::isHttpsRequest();
+if (session_status() === PHP_SESSION_NONE) {
+session_start([
+"cookie_httponly" => true,
+"cookie_samesite" => "Lax",
+"cookie_secure" => $isHttps,
+"use_strict_mode" => true,
+]);
+}
+if (!headers_sent()) {
+// Protect this tool page itself; the Security tab verifies the same
+// values through its probe request.
+header("X-Frame-Options: SAMEORIGIN");
+header("X-Content-Type-Options: nosniff");
+header("X-Robots-Tag: none");
+header("Referrer-Policy: same-origin");
+header("Cache-Control: no-store, private");
+if ($isHttps) {
+header("Strict-Transport-Security: max-age=31536000; includeSubDomains; preload");
+}
+}
+if (isset($_GET["__parsvt_headers_probe"])) {
+// Header-probe request from getSecurityConf(): the response headers are
+// already set above, so stop here instead of re-running the whole checker
+// (including a possible database connection) for every page load.
+exit;
+}
+if (empty($_SESSION["csrf_token"])) {
+$_SESSION["csrf_token"] = bin2hex(random_bytes(32));
+}
+$csrfToken = (string)$_SESSION["csrf_token"];
+if (!function_exists("e")) {
+function e($value) {
+return htmlspecialchars((string)$value, ENT_QUOTES, "UTF-8");
+}
+}
+if (isset($_GET["action"]) && $_GET["action"] === "reset" && isset($_GET["token"]) && hash_equals($csrfToken, (string)$_GET["token"])) {
 unset($_SESSION["hostname"]);
 unset($_SESSION["database"]);
 unset($_SESSION["username"]);
 unset($_SESSION["password"]);
 $_SESSION["logout"] = true;
-header("Location: " . htmlspecialchars($_SERVER["PHP_SELF"]));
+header("Location: " . ($_SERVER["SCRIPT_NAME"] ?? "/index.php"));
 exit();
-} elseif (!$_SESSION["logout"]) {
-if (file_exists("config.inc.php")) {
-require_once "config.inc.php";
-if (isset($dbconfig) && !empty($dbconfig)) {
-$_SESSION["hostname"] = $dbconfig["db_server"];
-$_SESSION["database"] = $dbconfig["db_name"];
-$_SESSION["username"] = $dbconfig["db_username"];
-$_SESSION["password"] = $dbconfig["db_password"];
+} elseif (empty($_SESSION["logout"])) {
+$configFile = __DIR__ . "/config.inc.php";
+if (file_exists($configFile)) {
+require_once $configFile;
+if (isset($dbconfig) && is_array($dbconfig) && !empty($dbconfig)) {
+$_SESSION["hostname"] = $dbconfig["db_server"] ?? "";
+$_SESSION["database"] = $dbconfig["db_name"] ?? "";
+$_SESSION["username"] = $dbconfig["db_username"] ?? "";
+$_SESSION["password"] = $dbconfig["db_password"] ?? "";
 }
 }
 }
-class ParsVT_Check_Requirements{public static $disaplayCapacity=true;public static $latest_ioncube="15.0.0";private static $tmpPath;public static $yes='<svg viewBox="0 0 448 512" class="check"><use xlink:href="#icon-check"></use></svg>';public static $no='<svg viewBox="0 0 384 512" class="xmark"><use xlink:href="#icon-xmark"></use></svg>';private static $levelNames=[E_ERROR=>"E_ERROR",E_WARNING=>"E_WARNING",E_PARSE=>"E_PARSE",E_NOTICE=>"E_NOTICE",E_STRICT=>"E_STRICT",E_CORE_ERROR=>"E_CORE_ERROR",E_CORE_WARNING=>"E_CORE_WARNING",E_COMPILE_ERROR=>"E_COMPILE_ERROR",E_COMPILE_WARNING=>"E_COMPILE_WARNING",E_USER_ERROR=>"E_USER_ERROR",E_USER_WARNING=>"E_USER_WARNING",E_USER_NOTICE=>"E_USER_NOTICE",E_RECOVERABLE_ERROR=>"E_RECOVERABLE_ERROR",E_DEPRECATED=>"E_DEPRECATED",E_USER_DEPRECATED=>"E_USER_DEPRECATED",];public static $library=["IMAP"=>["type"=>"f","name"=>"imap_open","mandatory"=>true,],"Zlib"=>["type"=>"f","name"=>"gzinflate","mandatory"=>true,],"OpenSSL"=>["type"=>"e","name"=>"openssl","mandatory"=>true,],"cURL"=>["type"=>"e","name"=>"curl","mandatory"=>true,],"GD"=>["type"=>"e","name"=>"gd","mandatory"=>true,],"XML"=>["type"=>"e","name"=>"xml","mandatory"=>true,],"JSON"=>["type"=>"e","name"=>"json","mandatory"=>true,],"Session"=>["type"=>"e","name"=>"session","mandatory"=>true,],"DOM"=>["type"=>"e","name"=>"dom","mandatory"=>true,],"Zip"=>["type"=>"e","name"=>"zip","mandatory"=>true,],"Multibyte"=>["type"=>"e","name"=>"mbstring","mandatory"=>true,],"SOAP"=>["type"=>"e","name"=>"soap","mandatory"=>true,],"Fileinfo"=>["type"=>"e","name"=>"fileinfo","mandatory"=>true,],"iconv"=>["type"=>"e","name"=>"iconv","mandatory"=>true,],"Exif"=>["type"=>"f","name"=>"exif_read_data","mandatory"=>false,],"LDAP"=>["type"=>"f","name"=>"ldap_connect","mandatory"=>false,],"Sockets"=>["type"=>"f","name"=>"fsockopen","mandatory"=>false,],];private static function getStabilitIniConf(){$time_limit=600;if(file_exists("config.inc.php")){require_once "config.inc.php";if(isset($site_URL)){$time_limit=60;}}$directiveValues=["PHP"=>["recommended"=>"5.6.x, 7.0.x, 7.1.x, 7.2.x, 7.3.x, 7.4.x","help"=>"LBL_PHP_HELP_TEXT","fn"=>"validatePhp","max"=>"7.4.33",],"ionCube"=>["recommended"=>self::$latest_ioncube,"help"=>"LBL_IONCUBE_HELP_TEXT","fn"=>"validateIonCube",],"Installed version"=>["recommended"=>false,"help"=>"LBL_INSTALLED_VERSION_HELP_TEXT","fn"=>"validateIonCubeInstalledVersion",],"error_reporting"=>["recommended"=>"E_ALL & ~E_WARNING & ~E_NOTICE & ~E_DEPRECATED & ~E_STRICT","help"=>"LBL_ERROR_REPORTING_HELP_TEXT","fn"=>"validateErrorReporting",],"output_buffering"=>["recommended"=>"4096","help"=>"LBL_OUTPUT_BUFFERING_HELP_TEXT","fn"=>"validateOnOffInt",],"max_execution_time"=>["recommended"=>$time_limit,"help"=>"LBL_MAX_EXECUTION_TIME_HELP_TEXT","fn"=>"validateGreater",],"max_input_time"=>["recommended"=>$time_limit,"help"=>"LBL_MAX_INPUT_TIME_HELP_TEXT","fn"=>"validateGreater",],"default_socket_timeout"=>["recommended"=>$time_limit,"help"=>"LBL_DEFAULT_SOCKET_TIMEOUT_HELP_TEXT","fn"=>"validateGreater",],"memory_limit"=>["recommended"=>"512 MB","help"=>"LBL_MEMORY_LIMIT_HELP_TEXT","fn"=>"validateGreaterMb",],"log_errors"=>["recommended"=>"On","help"=>"LBL_LOG_ERRORS_HELP_TEXT","fn"=>"validateOnOff",],"file_uploads"=>["recommended"=>"On","help"=>"LBL_FILE_UPLOADS_HELP_TEXT","fn"=>"validateOnOff",],"short_open_tag"=>["recommended"=>"On","help"=>"LBL_SHORT_OPEN_TAG_HELP_TEXT","fn"=>"validateOnOff",],"post_max_size"=>["recommended"=>"128 MB","help"=>"LBL_POST_MAX_SIZE_HELP_TEXT","fn"=>"validateGreaterMb",],"upload_max_filesize"=>["recommended"=>"128 MB","help"=>"LBL_UPLOAD_MAX_FILESIZE_HELP_TEXT","fn"=>"validateGreaterMb",],"max_input_vars"=>["recommended"=>"10000","help"=>"LBL_MAX_INPUT_VARS_HELP_TEXT","fn"=>"validateGreater",],"zlib.output_compression"=>["recommended"=>"Off","help"=>"LBL_ZLIB_OUTPUT_COMPRESSION_HELP_TEXT","fn"=>"validateOnOff",],"session.auto_start"=>["recommended"=>"Off","help"=>"LBL_SESSION_AUTO_START_HELP_TEXT","fn"=>"validateOnOff",],"session.gc_maxlifetime"=>["recommended"=>"21600","help"=>"LBL_SESSION_GC_MAXLIFETIME_HELP_TEXT","fn"=>"validateGreater",],"session.gc_divisor"=>["recommended"=>"1000","help"=>"LBL_SESSION_GC_DIVISOR_HELP_TEXT","fn"=>"validateGreater",],"session.gc_probability"=>["recommended"=>"1","help"=>"LBL_SESSION_GC_PROBABILITY_HELP_TEXT","fn"=>"validateEqual",],"mbstring.func_overload"=>["recommended"=>"Off","help"=>"LBL_MBSTRING_FUNC_OVERLOAD_HELP_TEXT","fn"=>"validateOnOff",],"date.timezone"=>["recommended"=>"Asia/Tehran","fn"=>"validateTimezone",],"allow_url_fopen"=>["recommended"=>"On","help"=>"LBL_ALLOW_URL_FOPEN_HELP_TEXT","fn"=>"validateOnOff",],"disable_functions"=>["recommended"=>"","help"=>"LBL_DISABLE_FUNCTION_HELP_TEXT","fn"=>"validateDisableFunctions",],];if(extension_loaded("suhosin")){$directiveValues["suhosin.session.encrypt"]=["recommended"=>"Off","fn"=>"validateOnOff",];$directiveValues["suhosin.request.max_vars"]=["recommended"=>"5000","fn"=>"validateGreater",];$directiveValues["suhosin.post.max_vars"]=["recommended"=>"5000","fn"=>"validateGreater",];$directiveValues["suhosin.post.max_value_length"]=["recommended"=>"1500000","fn"=>"validateGreater",];}return $directiveValues;}public static function getLibrary(){foreach(static::$library as $k=>$v){if($v["type"]=="f"){$status=function_exists($v["name"]);}elseif($v["type"]=="e"){$status=extension_loaded($v["name"]);}static::$library[$k]["status"]=$status?"Yes":"No";}return static::$library;}public static function getStabilityConf($onlyError=false){$ini=static::getPhpIniConf();$conf=static::getStabilitIniConf();$cliConf=false;foreach($conf as $key=>&$value){if($cliConf){$value["cli"]=$value["current"]=$cliConf[$key];if(isset($value["fn"])){$value=call_user_func_array([__CLASS__,$value["fn"]],[$value,true]);$value["cli"]=$value["current"];}}$value["current"]=$ini[$key];if(isset($value["fn"])){$value=call_user_func_array([__CLASS__,$value["fn"]],[$value,false]);unset($value["fn"]);}}if($onlyError){foreach($conf as $key=>$value){if(empty($value["incorrect"])){unset($conf[$key]);}}}return $conf;}public static function getSecurityConf($onlyError=false){$directiveValues=["display_errors"=>["recommended"=>"Off","help"=>"LBL_DISPLAY_ERRORS_HELP_TEXT","current"=>static::getFlag(ini_get("display_errors")),"status"=>(ini_get("display_errors")!=0&&static::getFlag(ini_get("display_errors"))!="Off"),],"HTTPS"=>["recommended"=>"On","help"=>"LBL_HTTPS_HELP_TEXT",],"session.use_strict_mode"=>["recommended"=>"On","help"=>"LBL_SESSION_USE_STRICT_MODE_HELP_TEXT","current"=>static::getFlag(ini_get("session.use_strict_mode")),"status"=>(ini_get("session.use_strict_mode")==0||stripos(strtolower(ini_get("session.use_strict_mode")),"off")!==false),],"session.use_trans_sid"=>["recommended"=>"Off","help"=>"LBL_SESSION_USE_TRANS_SID_HELP_TEXT","current"=>static::getFlag(ini_get("session.use_trans_sid")),"status"=>(ini_get("session.use_trans_sid")==1||stripos(strtolower(ini_get("session.use_trans_sid")),"on")!==false),],"session.cookie_httponly"=>["recommended"=>"On","help"=>"LBL_SESSION_COOKIE_HTTPONLY_HELP_TEXT","current"=>static::getFlag(ini_get("session.cookie_httponly")),"status"=>(ini_get("session.cookie_httponly")==0||stripos(strtolower(ini_get("session.cookie_httponly")),"off")!==false),],"session.use_only_cookies"=>["recommended"=>"On","help"=>"LBL_SESSION_USE_ONLY_COOKIES_HELP_TEXT","current"=>static::getFlag(ini_get("session.use_only_cookies")),"status"=>(ini_get("session.use_only_cookies")==0||stripos(strtolower(ini_get("session.use_only_cookies")),"off")!==false),],"expose_php"=>["recommended"=>"Off","help"=>"LBL_EXPOSE_PHP_HELP_TEXT","current"=>static::getFlag(ini_get("expose_php")),"status"=>(ini_get("expose_php")==1||stripos(strtolower(ini_get("expose_php")),"on")!==false),],"Header: X-Frame-Options"=>["recommended"=>"SAMEORIGIN","help"=>"LBL_HEADER_X_FRAME_OPTIONS_HELP_TEXT","current"=>"?",],"Header: X-XSS-Protection"=>["recommended"=>"1; mode=block","help"=>"LBL_HEADER_X_XSS_PROTECTION_HELP_TEXT","current"=>"?",],"Header: X-Content-Type-Options"=>["recommended"=>"nosniff","help"=>"LBL_HEADER_X_CONTENT_TYPE_OPTIONS_HELP_TEXT","current"=>"?",],"Header: X-Robots-Tag"=>["recommended"=>"none","help"=>"LBL_HEADER_X_ROBOTS_TAG_HELP_TEXT","current"=>"?",],"Header: X-Permitted-Cross-Domain-Policies"=>["recommended"=>"none","help"=>"LBL_HEADER_X_PERMITTED_CROSS_DOMAIN_POLICIES_HELP_TEXT","current"=>"?",],"Header: X-Powered-By"=>["recommended"=>"","help"=>"LBL_HEADER_X_POWERED_BY_HELP_TEXT","current"=>"?",],"Header: Server"=>["recommended"=>"","help"=>"LBL_HEADER_SERVER_HELP_TEXT","current"=>"?",],"Header: Expect-CT"=>["recommended"=>"enforce; max-age=3600","help"=>"LBL_HEADER_EXPECT_CT_HELP_TEXT","current"=>"?",],"Header: Referrer-Policy"=>["recommended"=>"same-origin","help"=>"LBL_HEADER_REFERRER_POLICY_HELP_TEXT","current"=>"?",],"Header: Strict-Transport-Security"=>["recommended"=>"max-age=31536000; includeSubDomains; preload","help"=>"LBL_HEADER_STRICT_TRANSPORT_SECURITY_HELP_TEXT","current"=>"?",],];if(isset($_SERVER["HTTPS"])&&$_SERVER["HTTPS"]==="on"){$directiveValues["HTTPS"]["status"]=false;$directiveValues["HTTPS"]["current"]=static::getFlag(true);$directiveValues["session.cookie_secure"]=["recommended"=>"On"];if(ini_get("session.cookie_secure")==0||stripos(strtolower(ini_get("session.cookie_secure")),"off")!==false){$directiveValues["session.cookie_secure"]["status"]=true;$directiveValues["session.cookie_secure"]["current"]=static::getFlag(false);}else{$directiveValues["session.cookie_secure"]["current"]=static::getFlag(true);}}else{$directiveValues["HTTPS"]["status"]=true;$directiveValues["HTTPS"]["current"]=static::getFlag(false);if(ini_get("session.cookie_secure")==1||stripos(strtolower(ini_get("session.cookie_secure")),"on")!==false){$directiveValues["session.cookie_secure"]["current"]=static::getFlag(true);$directiveValues["session.cookie_secure"]["recommended"]=static::getFlag(false);$directiveValues["session.cookie_secure"]["status"]=true;}}stream_context_set_default(["ssl"=>["verify_peer"=>false,"verify_peer_name"=>false,]]);$prev=stream_context_get_options(stream_context_get_default());stream_context_set_default(["http"=>["timeout"=>3]]);$requestUrl=(isset($_SERVER["HTTPS"])&&$_SERVER["HTTPS"]==="on"?"https":"http")."://".$_SERVER["HTTP_HOST"].$_SERVER["SCRIPT_NAME"];$rqheaders=get_headers($requestUrl,1);if($rqheaders){$headers=array_change_key_case($rqheaders,CASE_UPPER);if(stripos($headers[0],"200")===false){$headers=[];}}stream_context_set_default($prev);if($headers){$directiveValues["Header: X-Frame-Options"]["status"]=strtolower($headers["X-FRAME-OPTIONS"])!=="sameorigin";$directiveValues["Header: X-Frame-Options"]["current"]=$headers["X-FRAME-OPTIONS"];$directiveValues["Header: X-XSS-Protection"]["status"]=strtolower($headers["X-XSS-PROTECTION"])!=="1; mode=block";$directiveValues["Header: X-XSS-Protection"]["current"]=$headers["X-XSS-PROTECTION"];$directiveValues["Header: X-Content-Type-Options"]["status"]=strtolower($headers["X-CONTENT-TYPE-OPTIONS"])!=="nosniff";$directiveValues["Header: X-Content-Type-Options"]["current"]=$headers["X-CONTENT-TYPE-OPTIONS"];$directiveValues["Header: X-Powered-By"]["status"]=!empty($headers["X-POWERED-BY"]);$directiveValues["Header: X-Powered-By"]["current"]=$headers["X-POWERED-BY"];$directiveValues["Header: X-Robots-Tag"]["status"]=strtolower($headers["X-ROBOTS-TAG"])!=="none";$directiveValues["Header: X-Robots-Tag"]["current"]=$headers["X-ROBOTS-TAG"];$directiveValues["Header: X-Permitted-Cross-Domain-Policies"]["status"]=strtolower($headers["X-PERMITTED-CROSS-DOMAIN-POLICIES"])!=="none";$directiveValues["Header: X-Permitted-Cross-Domain-Policies"]["current"]=$headers["X-PERMITTED-CROSS-DOMAIN-POLICIES"];$directiveValues["Header: X-Powered-By"]["status"]=!empty($headers["X-POWERED-BY"]);$directiveValues["Header: X-Powered-By"]["current"]=$headers["X-POWERED-BY"];$directiveValues["Header: Server"]["status"]=!empty($headers["SERVER"]);$directiveValues["Header: Server"]["current"]=$headers["SERVER"];$directiveValues["Header: Referrer-Policy"]["status"]=strtolower($headers["REFERRER-POLICY"])!=="no-referrer";$directiveValues["Header: Referrer-Policy"]["current"]=$headers["REFERRER-POLICY"];$directiveValues["Header: Expect-CT"]["status"]=strtolower($headers["EXPECT-CT"])!=="enforce; max-age=3600";$directiveValues["Header: Expect-CT"]["current"]=$headers["EXPECT-CT"];$directiveValues["Header: Strict-Transport-Security"]["status"]=strtolower($headers["STRICT-TRANSPORT-SECURITY"])!=="max-age=31536000; includesubdomains; preload";$directiveValues["Header: Strict-Transport-Security"]["current"]=$headers["STRICT-TRANSPORT-SECURITY"];}if(!isset($headers["X-ROBOTS-TAG"])){unset($directiveValues["Header: X-Robots-Tag"]);}if(!isset($headers["X-POWERED-BY"])){unset($directiveValues["Header: X-Powered-By"]);}if(!isset($headers["X-CONTENT-TYPE-OPTIONS"])){unset($directiveValues["Header: X-Content-Type-Options"]);}if(!isset($headers["X-XSS-PROTECTION"])){unset($directiveValues["Header: X-XSS-Protection"]);}if(!isset($headers["X-FRAME-OPTIONS"])){unset($directiveValues["Header: X-Frame-Options"]);}if(!isset($headers["X-PERMITTED-CROSS-DOMAIN-POLICIES"])){unset($directiveValues["Header: X-Permitted-Cross-Domain-Policies"]);}if(!isset($headers["X-POWERED-BY"])){unset($directiveValues["Header: X-Powered-By"]);}if(!isset($headers["SERVER"])){unset($directiveValues["Header: Server"]);}if(!isset($headers["REFERRER-POLICY"])){unset($directiveValues["Header: Referrer-Policy"]);}if(!isset($headers["EXPECT-CT"])){unset($directiveValues["Header: Expect-CT"]);}if(!isset($headers["STRICT-TRANSPORT-SECURITY"])){unset($directiveValues["Header: Strict-Transport-Security"]);}if($onlyError){foreach($directiveValues as $key=>$value){if(empty($value["status"])){unset($directiveValues[$key]);}}}return $directiveValues;}public static function GetDBStatus($con){$sql='SELECT default_collation_name, default_character_set_name FROM information_schema.SCHEMATA WHERE schema_name = "'.$_SESSION["database"].'"';$result=mysqli_query($con,$sql);if(mysqli_num_rows($result)>0){while($row=mysqli_fetch_array($result,MYSQLI_ASSOC)){$default_collation_name=$row["default_collation_name"];$default_character_set_name=$row["default_character_set_name"];}}else{return[true,"Unknown"];}if(in_array($default_character_set_name,["utf8","utf8mb3","utf8mb4"])&&in_array($default_collation_name,["utf8_general_ci","utf8_unicode_ci","utf8_persian_ci","utf8mb3_general_ci","utf8mb3_unicode_ci","utf8mb3_persian_ci","utf8mb4_general_ci","utf8mb4_unicode_ci","utf8mb4_persian_ci"])){return[false,$default_collation_name];}elseif($default_character_set_name=="utf8mb4"){return[false,$default_collation_name];}else{return[true,$default_collation_name];}}public static function getDbConf($con,$onlyError=false){$dbstatus=self::GetDBStatus($con);$directiveValues=["Database engine"=>["recommended"=>false,"current"=>"mysql","help"=>"LBL_DB_DRIVER_HELP_TEXT",],"Engine version"=>["recommended"=>false,"current"=>$con->server_info,],"Client version"=>["recommended"=>false,"current"=>$con->client_info,],"Connection status"=>["recommended"=>false,"current"=>$con->host_info,],"Server information"=>["recommended"=>false,"current"=>$con->stat,],"Database collation"=>["recommended"=>"utf8mb4_unicode_ci","current"=>$dbstatus[1],"status"=>$dbstatus[0],],];if(empty($con->stat)){unset($directiveValues["Server information"]);}if(!in_array($con->dataProvider,explode(",",$directiveValues["LBL_DB_DRIVER"]["recommended"]))){$directiveValues["wait_timeout"]["status"]=true;}$directiveValues=array_merge($directiveValues,["innodb_lock_wait_timeout"=>["recommended"=>"600","help"=>"LBL_INNODB_LOCK_WAIT_TIMEOUT_HELP_TEXT",],"wait_timeout"=>["recommended"=>"600","help"=>"LBL_WAIT_TIMEOUT_HELP_TEXT",],"interactive_timeout"=>["recommended"=>"600","help"=>"LBL_INTERACTIVE_TIMEOUT_HELP_TEXT",],"sql_mode"=>["recommended"=>"NO_ENGINE_SUBSTITUTION","help"=>"LBL_SQL_MODE_HELP_TEXT",],"log_bin_trust_function_creators"=>["recommended"=>"On","help"=>"LBL_LOG_BIN_TRUST_FUNCTION_CREATORS_HELP_TEXT",],"max_allowed_packet"=>["recommended"=>"16 MB","help"=>"LBL_MAX_ALLOWED_PACKET_HELP_TEXT",],"log_error"=>["recommended"=>false,],"max_connections"=>["recommended"=>false,],"thread_cache_size"=>["recommended"=>false,],"key_buffer_size"=>["recommended"=>false,],"query_cache_size"=>["recommended"=>false,],"tmp_table_size"=>["recommended"=>false,],"max_heap_table_size"=>["recommended"=>false,],"innodb_file_per_table"=>["recommended"=>"On","help"=>"LBL_INNODB_FILE_PER_TABLE_HELP_TEXT",],"innodb_stats_on_metadata"=>["recommended"=>"Off","help"=>"LBL_INNODB_STATS_ON_METADATA_HELP_TEXT",],"innodb_buffer_pool_instances"=>["recommended"=>false,],"innodb_buffer_pool_size"=>["recommended"=>false,],"innodb_log_file_size"=>["recommended"=>false,],"innodb_io_capacity_max"=>["recommended"=>false,],]);$sql="SHOW VARIABLES";$result=mysqli_query($con,$sql);if(mysqli_num_rows($result)>0){while($row=mysqli_fetch_array($result,MYSQLI_ASSOC)){$conf[$row["Variable_name"]]=$row["Value"];}}$directiveValues["max_allowed_packet"]["current"]=self::showBytes($conf["max_allowed_packet"]);$directiveValues["key_buffer_size"]["current"]=self::showBytes($conf["key_buffer_size"]);$directiveValues["query_cache_size"]["current"]=self::showBytes($conf["query_cache_size"]);$directiveValues["tmp_table_size"]["current"]=self::showBytes($conf["tmp_table_size"]);$directiveValues["max_heap_table_size"]["current"]=self::showBytes($conf["max_heap_table_size"]);$directiveValues["innodb_buffer_pool_size"]["current"]=self::showBytes($conf["innodb_buffer_pool_size"]);$directiveValues["innodb_log_file_size"]["current"]=self::showBytes($conf["innodb_log_file_size"]);$directiveValues["innodb_lock_wait_timeout"]["current"]=$conf["innodb_lock_wait_timeout"];$directiveValues["wait_timeout"]["current"]=$conf["wait_timeout"];$directiveValues["interactive_timeout"]["current"]=$conf["interactive_timeout"];$directiveValues["sql_mode"]["current"]=$conf["sql_mode"];$query="SELECT DISTINCT * FROM information_schema . user_privileges WHERE IS_GRANTABLE = 'YES' AND (PRIVILEGE_TYPE LIKE 'SUPER' OR PRIVILEGE_TYPE LIKE 'CREATE ROUTINE' OR PRIVILEGE_TYPE LIKE 'TRIGGER') AND GRANTEE LIKE '%".$_SESSION["username"]."%'";$result2=mysqli_query($con,$query);if(mysqli_num_rows($result2)>0){$log_bin_trust_function_creators_current="On";$log_bin_trust_function_creators_status=false;}else{$log_bin_trust_function_creators_current="Off";$log_bin_trust_function_creators_status=true;}if(isset($conf["log_bin_trust_function_creators"])){$directiveValues["log_bin_trust_function_creators"]["current"]=ucfirst(strtolower($conf["log_bin_trust_function_creators"]));$status=ucfirst(strtolower($conf["log_bin_trust_function_creators"]))==="On"?false:true;$directiveValues["log_bin_trust_function_creators"]["status"]=$status===false?false:$log_bin_trust_function_creators_status;}else{$directiveValues["log_bin_trust_function_creators"]["current"]=$log_bin_trust_function_creators_current;$directiveValues["log_bin_trust_function_creators"]["status"]=$log_bin_trust_function_creators_status;}$directiveValues["log_error"]["current"]=$conf["log_error"];$directiveValues["max_connections"]["current"]=$conf["max_connections"];$directiveValues["thread_cache_size"]["current"]=$conf["thread_cache_size"];$directiveValues["innodb_buffer_pool_instances"]["current"]=$conf["innodb_buffer_pool_instances"];$directiveValues["innodb_io_capacity_max"]["current"]=$conf["innodb_io_capacity_max"];$directiveValues["innodb_file_per_table"]["current"]=$conf["innodb_file_per_table"];$directiveValues["innodb_stats_on_metadata"]["current"]=$conf["innodb_stats_on_metadata"];if(isset($conf["tx_isolation"])){$directiveValues["tx_isolation"]=["current"=>$conf["tx_isolation"],"recommended"=>false];}if(isset($conf["transaction_isolation"])){$directiveValues["transaction_isolation"]=["current"=>$conf["transaction_isolation"],"recommended"=>false];}if($conf["max_allowed_packet"]<16777216){$directiveValues["max_allowed_packet"]["status"]=true;}if($conf["innodb_lock_wait_timeout"]<600){$directiveValues["innodb_lock_wait_timeout"]["status"]=true;}if($conf["wait_timeout"]<600){$directiveValues["wait_timeout"]["status"]=true;}if($conf["interactive_timeout"]<600){$directiveValues["interactive_timeout"]["status"]=true;}if(!empty($conf["sql_mode"])&&(strpos($conf["sql_mode"],"STRICT_TRANS_TABLE")!==false||strpos($conf["sql_mode"],"ONLY_FULL_GROUP_BY")!==false)){$directiveValues["sql_mode"]["status"]=true;}if($onlyError){foreach($directiveValues as $key=>$value){if(empty($value["status"])){unset($directiveValues[$key]);}}}return $directiveValues;}public static function getSystemInfo(){$root_directory=getcwd();$ini=static::getPhpIniConf();$dir=str_replace("\\","/",$root_directory);$params=["Local directory"=>$root_directory];if(self::$disaplayCapacity){$params["Capacity"]="Total".": ".(!function_exists("disk_total_space")||!function_exists("disk_free_space")||self::exec_disabled("disk_total_space")||self::exec_disabled("disk_free_space")?"Unknown":self::showBytes(disk_total_space($dir))).", "."Used".": ".(!function_exists("disk_total_space")||!function_exists("disk_free_space")||self::exec_disabled("disk_total_space")||self::exec_disabled("disk_free_space")?"Unknown":self::showBytes(disk_total_space($dir)-disk_free_space($dir))).", "."Free".": ".(!function_exists("disk_free_space")||self::exec_disabled("disk_free_space")?"Unknown":self::showBytes(disk_free_space($dir)));}$params["Operating system"]=function_exists("php_uname")?php_uname():"Unknown";if(isset($ini["SAPI"])){$params["Server API"]=$ini["SAPI"];}if(isset($ini["LOG_FILE"])){$params["Logs"]=$ini["LOG_FILE"];}if(isset($ini["INI_FILE"])){$params["PHP configuration"]=$ini["INI_FILE"];}return $params;}public static function getPhpIniConf(){$iniAll=@ini_get_all();$values=[];foreach(static::getStabilitIniConf()as $key=>$value){if(isset($iniAll[$key])){$values[$key]=$iniAll[$key]["local_value"];}}$values["PHP"]=PHP_VERSION;$values["SAPI"]=PHP_SAPI;$values["INI_FILE"]=!function_exists("php_ini_loaded_file")||self::exec_disabled("php_ini_loaded_file")?"Unable to show for security reasons":@php_ini_loaded_file();$values["INI_FILES"]=!function_exists("php_ini_scanned_files")||self::exec_disabled("php_ini_scanned_files")?"Unable to show for security reasons":@php_ini_scanned_files();$values["LOG_FILE"]=$iniAll["error_log"]["local_value"];return $values;}public static function validateGreater($row,$isCli){if((int)$row["current"]>0&&(int)$row["current"]<$row["recommended"]){$row["incorrect"]=true;}return $row;}public static function validateGreaterMb($row,$isCli){if(self::parseBytes($row["current"])<self::parseBytes($row["recommended"])){$row["incorrect"]=true;}$row["current"]=self::showBytes($row["current"]);$row["recommended"]=self::showBytes(self::parseBytes($row["recommended"]));return $row;}public static function validateOnOff($row,$isCli){static $map=["on"=>true,"true"=>true,"off"=>false,"false"=>false];$current=isset($map[strtolower($row["current"])])?$map[strtolower($row["current"])]:(bool)$row["current"];if($current!==($row["recommended"]==="On")){$row["incorrect"]=true;}if(is_bool($current)){$row["current"]=$current?"On":"Off";}else{$row["current"]=static::getFlag($row["current"]);}return $row;}public static function validateOnOffInt($row,$isCli){if(!$isCli&&strtolower($row["current"])!=="on"){if(is_numeric($row["current"])&&$row["current"]<4096)$row["incorrect"]=true;elseif(!is_numeric($row["current"]))$row["incorrect"]=true;}return $row;}public static function validateEqual($row,$isCli){if((int)$row["current"]!==(int)$row["recommended"]){$row["incorrect"]=true;}return $row;}public static function validatePhp($row,$isCli){try{$newest=static::getNewestPhpVersion($row["max"]);}catch(Exception $exc){$newest=false;}if($newest){$row["recommended"]=$newest;}if(version_compare($row["current"],str_replace("x",0,$row["recommended"]),"<")){$row["incorrect"]=true;}return $row;}public static function GetIonCubeLoaderVersion(){if(function_exists("ioncube_loader_iversion")){$version=ioncube_loader_iversion();$version=sprintf("%d.%d.%d",$version/10000,($version/100)%100,$version%100);return $version;}return "Not found!";}public static function validateIonCubeInstalledVersion($row,$isCli){if(version_compare(PHP_VERSION,"5.6.0")>=0&&version_compare(PHP_VERSION,"8.0.0")<0){$iconcube_version="5.6";}elseif(version_compare(PHP_VERSION,"7.4.0")>=0){$iconcube_version="7.4";}elseif(version_compare(PHP_VERSION,"5.6.0")<0){$iconcube_version="5.4";}$row["current"]=$iconcube_version;return $row;}public static function validateIonCube($row,$isCli){$version=self::GetIonCubeLoaderVersion();$row["current"]=$version;$row["recommended"]=self::$latest_ioncube;if(version_compare($version,"14.0.0")<=0){$row["incorrect"]=true;}return $row;}public static function validateTimezone($row,$isCli){if(ini_get("date.timezone")){$default_timezone=ini_get("date.timezone");}else{$default_timezone="Asia/Tehran";}$row["current"]=$default_timezone;try{new DateTimeZone($row["current"]);}catch(Exception $e){$row["current"]="Invalid TimeZone ".$row["current"];$row["incorrect"]=true;}return $row;}public static function error2string($value){$levels=[];if(($value&E_ALL)==E_ALL){$levels[]="E_ALL";$value&=~E_ALL;}foreach(static::$levelNames as $level=>$name){if(($value&$level)==$level){$levels[]=$name;}}return $levels;}public static function validateErrorReporting($row,$isCli){$errorReporting=stripos(error_reporting(),"_")===false?self::error2string(error_reporting()):error_reporting();if(in_array("E_NOTICE",$errorReporting)||in_array("E_ALL",$errorReporting)){$row["incorrect"]=true;}$row["current"]=implode(" & ",$errorReporting);return $row;}public static function validateDisableFunctions($row,$isCli){$functions=["exec","shell_exec","system","ini_set","passthru","popen","curl_exec","readfile","eval","ftp_connect","php_uname",];$disabled=explode(",",@ini_get("disable_functions"));$row["current"]=implode(" , ",$disabled);foreach($disabled as $item){if(in_array($item,$functions)){$row["incorrect"]=true;}}return $row;}private static function getNewestPhpVersion($version){return false;if(!class_exists("Requests")){return false;}$resonse=Requests::get("http://php.net/releases/index.php?json&max=10&version=".$version[0]);$data=array_keys((array)\App\Json::decode($resonse->body));natsort($data);foreach(array_reverse($data)as $ver){if(strpos($ver,$version)===0){return $ver;}}return false;}private static function getFlag($val){if($val=="On"||$val==1||stripos($val,"On")!==false){return "On";}return "Off";}public static function getRemoteIP($onlyIP=false){$address=$_SERVER["REMOTE_ADDR"];if(!empty($_SERVER["HTTP_X_REAL_IP"])){$remote_ip[]="X-Real-IP: ".$_SERVER["HTTP_X_REAL_IP"];}if(!empty($_SERVER["HTTP_X_FORWARDED_FOR"])){$remote_ip[]="X-Forwarded-For: ".$_SERVER["HTTP_X_FORWARDED_FOR"];}if(!empty($remote_ip)&&$onlyIP==false){$address.="(".implode(",",$remote_ip).")";}return $address;}public static function parseBytes($str){if(is_numeric($str)){return floatval($str);}if(preg_match("/([0-9\.]+)\s*([a-z]*)/i",$str,$regs)){$bytes=floatval($regs[1]);switch(strtolower($regs[2])){case "g":case "gb":$bytes*=1073741824;break;case "m":case "mb":$bytes*=1048576;break;case "k":case "kb":$bytes*=1024;break;}}return floatval($bytes);}public static function showBytes($bytes,&$unit=null){$bytes=self::parseBytes($bytes);if($bytes>=1073741824){$unit="GB";$gb=$bytes/1073741824;$str=sprintf($gb>=10?"%d ":"%.1f ",$gb).$unit;}elseif($bytes>=1048576){$unit="MB";$mb=$bytes/1048576;$str=sprintf($mb>=10?"%d ":"%.1f ",$mb).$unit;}elseif($bytes>=1024){$unit="KB";$str=sprintf("%d ",round($bytes/1024)).$unit;}else{$unit="B";$str=sprintf("%d ",$bytes).$unit;}return $str;}public static function getMaxUploadSize(){$maxFileSize=self::parseBytes(ini_get("upload_max_filesize"));$maxPostSize=self::parseBytes(ini_get("post_max_size"));if($maxPostSize&&$maxPostSize<$maxFileSize){$maxFileSize=$maxPostSize;}return $maxFileSize;}public static function exec_disabled($value="exec"){$disabled=explode(",",ini_get("disable_functions"));return in_array($value,$disabled);}}
+
+// Database credentials are accepted via POST only (never via GET/URL),
+// guarded by the CSRF token above.
+$connection = false;
+$dbError = "";
+$DbConf = null;
+$isPost = (($_SERVER["REQUEST_METHOD"] ?? "") === "POST");
+if ($isPost && isset($_POST["hostname"], $_POST["database"], $_POST["username"], $_POST["password"])) {
+if (!isset($_POST["csrf_token"]) || !hash_equals($csrfToken, (string)$_POST["csrf_token"])) {
+$dbError = "Invalid or missing CSRF token. Please reload the page and try again.";
+} else {
+$_SESSION["hostname"] = trim((string)$_POST["hostname"]);
+$_SESSION["database"] = trim((string)$_POST["database"]);
+$_SESSION["username"] = trim((string)$_POST["username"]);
+$_SESSION["password"] = (string)$_POST["password"];
+// The submitted credentials are about to live in this session: rotate the
+// session id and the CSRF token so neither can be fixated/replayed.
+session_regenerate_id(true);
+$_SESSION["csrf_token"] = bin2hex(random_bytes(32));
+$csrfToken = (string)$_SESSION["csrf_token"];
+}
+}
+if ($dbError === "" && isset($_SESSION["hostname"], $_SESSION["database"], $_SESSION["username"], $_SESSION["password"])) {
+list($dbOk, $con, $dbConnectError) = ParsVT_Check_Requirements::connectDatabase($_SESSION["hostname"], $_SESSION["username"], $_SESSION["password"], $_SESSION["database"]);
+if (!$dbOk) {
+$connection = false;
+$dbError = "Failed to connect to MySQL: " . $dbConnectError;
+unset($_SESSION["hostname"]);
+unset($_SESSION["database"]);
+unset($_SESSION["username"]);
+unset($_SESSION["password"]);
+} else {
+$connection = true;
+$DbConf = ParsVT_Check_Requirements::getDbConf($con);
+mysqli_close($con);
+}
+}
 $Libraries = ParsVT_Check_Requirements::getLibrary();
 $STABILITYCONF = ParsVT_Check_Requirements::getStabilityConf(false);
 $SYSINFO = ParsVT_Check_Requirements::getSystemInfo();
@@ -39,97 +1442,752 @@ $Security = ParsVT_Check_Requirements::getSecurityConf();
 <meta charset="UTF-8" />
 <meta http-equiv="X-UA-Compatible" content="IE=edge" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="referrer" content="same-origin" />
 <title>Check system requirements</title>
 <style>
-@import "https://fonts.googleapis.com/css?family=Montserrat:400,700|Raleway:300,400";*{margin:0;padding:0}body{background-color:#efefef;color:#333;font-family:"Raleway";height:100%;width:100%;min-height:100%;min-width:100%;padding-bottom:80px}body h1{text-align:center;color:#428bff;font-weight:300;padding:40px 0 20px 0;margin:0}.tabs{left:50%;transform:translateX(-50%);position:relative;background-color:#fff;padding:50px;width:75%;box-shadow:0 14px 28px rgba(0,0,0,.25),0 10px 10px rgba(0,0,0,.22);border-radius:5px;min-height:240px;min-width:240px}@media (max-width:400px){.tabs{width:70%}}.tabs input[name="tab-control"]{display:none}.tabs .content section h2,.tabs ul li label{font-family:"Montserrat";font-weight:700;font-size:18px;color:#428bff}.tabs ul{list-style-type:none;padding-left:0;display:flex;flex-direction:row;margin-bottom:10px;justify-content:space-between;align-items:flex-end;flex-wrap:wrap}.tabs ul li{box-sizing:border-box;flex:1;width:25%;padding:0 10px;text-align:center}.tabs ul li label{transition:all 0.3s ease-in-out;color:#929daf;padding:5px auto;overflow:hidden;text-overflow:ellipsis;display:block;cursor:pointer;transition:all 0.2s ease-in-out;white-space:nowrap;-webkit-touch-callout:none}.tabs ul li label br{display:none}.tabs ul li label svg{fill:#929daf;height:1.2em;vertical-align:bottom;margin-right:.2em;transition:all 0.2s ease-in-out}.tabs ul li label:hover,.tabs ul li label:focus,.tabs ul li label:active{outline:0;color:#bec5cf}.tabs ul li label:hover svg,.tabs ul li label:focus svg,.tabs ul li label:active svg{fill:#bec5cf}.tabs .slider{position:relative;width:25%;transition:all 0.33s cubic-bezier(.38,.8,.32,1.07)}.tabs .slider .indicator{position:relative;width:50px;max-width:100%;margin:0 auto;height:4px;background:#428bff;border-radius:1px}.tabs .content{margin-top:30px}.tabs .content section{display:none;animation-name:content;animation-direction:normal;animation-duration:0.3s;animation-timing-function:ease-in-out;animation-iteration-count:1;line-height:1.4}.tabs .content section h2{color:#428bff;display:none;width:100%}.tabs .content section h2::after{content:"";position:relative;display:block;width:30px;height:3px;background:#428bff;margin-top:5px;left:1px}.tabs .content section h3{color:#428bff;font-family:"Montserrat";font-size:16px;padding-bottom:20px;width:100%}.tabs input[name="tab-control"]:nth-of-type(1):checked~ul>li:nth-child(1)>label{cursor:default;color:#428bff}.tabs input[name="tab-control"]:nth-of-type(1):checked~ul>li:nth-child(1)>label svg{fill:#428bff}@media (max-width:600px){.tabs input[name="tab-control"]:nth-of-type(1):checked~ul>li:nth-child(1)>label{background:rgba(0,0,0,.08)}}.tabs input[name="tab-control"]:nth-of-type(1):checked~.slider{transform:translateX(-10%)}.tabs input[name="tab-control"]:nth-of-type(1):checked~.content>section:nth-child(1){display:block}.tabs input[name="tab-control"]:nth-of-type(2):checked~ul>li:nth-child(2)>label{cursor:default;color:#428bff}.tabs input[name="tab-control"]:nth-of-type(2):checked~ul>li:nth-child(2)>label svg{fill:#428bff}@media (max-width:600px){.tabs input[name="tab-control"]:nth-of-type(2):checked~ul>li:nth-child(2)>label{background:rgba(0,0,0,.08)}}.tabs input[name="tab-control"]:nth-of-type(2):checked~.slider{transform:translateX(70%)}.tabs input[name="tab-control"]:nth-of-type(2):checked~.content>section:nth-child(2){display:block}.tabs input[name="tab-control"]:nth-of-type(3):checked~ul>li:nth-child(3)>label{cursor:default;color:#428bff}.tabs input[name="tab-control"]:nth-of-type(3):checked~ul>li:nth-child(3)>label svg{fill:#428bff}@media (max-width:600px){.tabs input[name="tab-control"]:nth-of-type(3):checked~ul>li:nth-child(3)>label{background:rgba(0,0,0,.08)}}.tabs input[name="tab-control"]:nth-of-type(3):checked~.slider{transform:translateX(150%)}.tabs input[name="tab-control"]:nth-of-type(3):checked~.content>section:nth-child(3){display:block}.tabs input[name="tab-control"]:nth-of-type(4):checked~ul>li:nth-child(4)>label{cursor:default;color:#428bff}.tabs input[name="tab-control"]:nth-of-type(4):checked~ul>li:nth-child(4)>label svg{fill:#428bff}@media (max-width:600px){.tabs input[name="tab-control"]:nth-of-type(4):checked~ul>li:nth-child(4)>label{background:rgba(0,0,0,.08)}}.tabs input[name="tab-control"]:nth-of-type(4):checked~.slider{transform:translateX(230%)}.tabs input[name="tab-control"]:nth-of-type(4):checked~.content>section:nth-child(4){display:block}.tabs input[name="tab-control"]:nth-of-type(5):checked~ul>li:nth-child(5)>label{cursor:default;color:#428bff}.tabs input[name="tab-control"]:nth-of-type(5):checked~ul>li:nth-child(5)>label svg{fill:#428bff}@media (max-width:600px){.tabs input[name="tab-control"]:nth-of-type(5):checked~ul>li:nth-child(5)>label{background:rgba(0,0,0,.08)}}.tabs input[name="tab-control"]:nth-of-type(5):checked~.slider{transform:translateX(310%)}.tabs input[name="tab-control"]:nth-of-type(5):checked~.content>section:nth-child(5){display:block}@keyframes content{from{opacity:0;transform:translateY(5%)}to{opacity:1;transform:translateY(0%)}}@media (max-width:1000px){.tabs ul li label{white-space:initial}.tabs ul li label br{display:initial}.tabs ul li label svg{height:1.5em;margin-right:0}}@media (max-width:600px){.tabs ul li label{padding:5px;border-radius:5px}.tabs ul li label span{display:none}.tabs .slider{display:none}.tabs .content{margin-top:20px}.tabs .content section h2{display:block;padding-bottom:20px}}.align{display:grid;place-items:center;padding:10px}.grid{inline-size:90%;margin-inline:auto;max-inline-size:20rem}.icons{display:none}.icon-login{block-size:1em;display:inline-block;fill:#eee;inline-size:1em;vertical-align:middle}input{background-image:none;border:0;color:inherit;font:inherit;margin:0;outline:0;padding:0;transition:background-color 0.3s}input[type="submit"]{cursor:pointer}.form{display:grid;gap:.875rem}.form input[type="password"],.form input[type="text"],.form input[type="submit"]{inline-size:100%}.form-field{display:flex}.form-input{flex:1}.login{color:#141414}.login label,.login input[type="text"],.login input[type="password"],.login input[type="submit"]{border-radius:.25rem;padding:.8rem}.login label{background-color:#428bff;border-bottom-right-radius:0;border-top-right-radius:0;padding-inline:1.25rem}.login input[type="password"],.login input[type="text"]{background-color:#c9deff;border-bottom-left-radius:0;border-top-left-radius:0}.login input[type="password"]:focus,.login input[type="password"]:hover,.login input[type="text"]:focus,.login input[type="text"]:hover{background-color:#b3d0ff}.login input[type="submit"]{background-color:#428bff;color:#eee;font-weight:700;text-transform:uppercase}.login input[type="submit"]:focus,.login input[type="submit"]:hover{background-color:#267aff}table{width:100%;border-collapse:collapse;overflow:hidden;border-radius:5px;table-layout:fixed;word-wrap:break-word}th,td{padding:15px;background-color:rgba(201,222,255,.7);color:#141414}th{text-align:left}td{font-family:monospace;font-size:14px}td svg{width:18px;vertical-align:top}thead th{background-color:#428bff;color:#eee}tbody tr{transition:background-color 0.2s}tbody tr:hover{background-color:#b3d0ff}@media (max-width:570px){table{width:125%!important;vertical-align:bottom}thead th{vertical-align:top}}.check{fill:green}.xmark{fill:red}a{text-decoration:none}.sticky_sidebar a{padding:0 10px;color:#428bff}.sticky_sidebar a svg{width:22px;fill:#eee}ul.sticky_sidebar{position:fixed;top:45%;z-index:9999;background:#428bff;-webkit-border-top-right-radius:10px;-webkit-border-bottom-right-radius:10px;-moz-border-radius-topright:10px;-moz-border-radius-bottomright:10px;border-top-right-radius:10px;border-bottom-right-radius:10px}ul.sticky_sidebar li{padding:10px 5px}tr.blink_me.danger{background-color:red}tr.blink_me.warning{background-color:#fd0}tr.blink_me.danger:hover{background-color:#b00000}tr.blink_me.warning:hover{background-color:#b09800}.app-footer{font-family:monospace;font-size:11px;position:fixed;bottom:0;width:100%}.app-footer p{width:100%;text-align:center;background:#fbfbfb;margin-bottom:0;padding:4px 0;border-top:1px solid #ddd}
+/*
+ * ParsVT Requirements Checker
+ * Copyright (C) 2026 ParsVT. Developers: Hamid Rabiei, Mohammad Hadadpour.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+@import "https://fonts.googleapis.com/css?family=Montserrat:400,700|Raleway:300,400";
+
+* {
+	margin: 0;
+	padding: 0;
+}
+
+body {
+	background-color: #efefef;
+	color: #333;
+	font-family: "Raleway";
+	height: 100%;
+	width: 100%;
+	min-height: 100%;
+	min-width: 100%;
+	padding-bottom: 80px;
+}
+
+body h1 {
+	text-align: center;
+	color: #428bff;
+	font-weight: 300;
+	padding: 40px 0 20px 0;
+	margin: 0;
+}
+
+.tabs {
+	left: 50%;
+	transform: translateX(-50%);
+	position: relative;
+	background-color: #fff;
+	padding: 50px;
+	width: 75%;
+	box-shadow: 0 14px 28px rgba(0, 0, 0, 0.25), 0 10px 10px rgba(0, 0, 0, 0.22);
+	border-radius: 5px;
+	min-height: 240px;
+	min-width: 240px;
+}
+
+@media (max-width: 400px) {
+	.tabs {
+		width: 70%;
+	}
+}
+
+.tabs input[name="tab-control"] {
+	/* Visually hidden but still focusable/operable by keyboard. */
+	position: absolute;
+	opacity: 0;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+}
+
+.tabs input[name="tab-control"]:focus-visible ~ ul > li > label {
+	outline: 2px solid #428bff;
+	outline-offset: 2px;
+	border-radius: 4px;
+}
+
+.tabs .content section h2,
+.tabs ul li label {
+	font-family: "Montserrat";
+	font-weight: bold;
+	font-size: 18px;
+	color: #428bff;
+}
+
+.tabs ul {
+	list-style-type: none;
+	padding-left: 0;
+	display: flex;
+	flex-direction: row;
+	margin-bottom: 10px;
+	justify-content: space-between;
+	align-items: flex-end;
+	flex-wrap: wrap;
+}
+
+.tabs ul li {
+	box-sizing: border-box;
+	flex: 1;
+	width: 25%;
+	padding: 0 10px;
+	text-align: center;
+}
+
+.tabs ul li label {
+	transition: all 0.3s ease-in-out;
+	color: #929daf;
+	padding: 5px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	display: block;
+	cursor: pointer;
+	transition: all 0.2s ease-in-out;
+	white-space: nowrap;
+	-webkit-touch-callout: none;
+}
+
+.tabs ul li label br {
+	display: none;
+}
+
+.tabs ul li label svg {
+	fill: #929daf;
+	height: 1.2em;
+	vertical-align: bottom;
+	margin-right: 0.2em;
+	transition: all 0.2s ease-in-out;
+}
+
+.tabs ul li label:hover,
+.tabs ul li label:focus,
+.tabs ul li label:active {
+	outline: 0;
+	color: #bec5cf;
+}
+
+.tabs ul li label:hover svg,
+.tabs ul li label:focus svg,
+.tabs ul li label:active svg {
+	fill: #bec5cf;
+}
+
+.tabs .slider {
+	position: relative;
+	width: 25%;
+	transition: all 0.33s cubic-bezier(0.38, 0.8, 0.32, 1.07);
+}
+
+.tabs .slider .indicator {
+	position: relative;
+	width: 50px;
+	max-width: 100%;
+	margin: 0 auto;
+	height: 4px;
+	background: #428bff;
+	border-radius: 1px;
+}
+
+.tabs .content {
+	margin-top: 30px;
+}
+
+.tabs .content section {
+	display: none;
+	animation-name: content;
+	animation-direction: normal;
+	animation-duration: 0.3s;
+	animation-timing-function: ease-in-out;
+	animation-iteration-count: 1;
+	line-height: 1.4;
+}
+
+.tabs .content section h2 {
+	color: #428bff;
+	display: none;
+	width: 100%;
+}
+
+.tabs .content section h2::after {
+	content: "";
+	position: relative;
+	display: block;
+	width: 30px;
+	height: 3px;
+	background: #428bff;
+	margin-top: 5px;
+	left: 1px;
+}
+
+.tabs .content section h3 {
+	color: #428bff;
+	font-family: "Montserrat";
+	font-size: 16px;
+	padding-bottom: 20px;
+	width: 100%;
+}
+
+.tabs input[name="tab-control"]:nth-of-type(1):checked~ul>li:nth-child(1)>label {
+	cursor: default;
+	color: #428bff;
+}
+
+.tabs input[name="tab-control"]:nth-of-type(1):checked~ul>li:nth-child(1)>label svg {
+	fill: #428bff;
+}
+
+@media (max-width: 600px) {
+	.tabs input[name="tab-control"]:nth-of-type(1):checked~ul>li:nth-child(1)>label {
+		background: rgba(0, 0, 0, 0.08);
+	}
+}
+
+.tabs input[name="tab-control"]:nth-of-type(1):checked~.slider {
+	transform: translateX(-10%);
+}
+
+.tabs input[name="tab-control"]:nth-of-type(1):checked~.content>section:nth-child(1) {
+	display: block;
+}
+
+.tabs input[name="tab-control"]:nth-of-type(2):checked~ul>li:nth-child(2)>label {
+	cursor: default;
+	color: #428bff;
+}
+
+.tabs input[name="tab-control"]:nth-of-type(2):checked~ul>li:nth-child(2)>label svg {
+	fill: #428bff;
+}
+
+@media (max-width: 600px) {
+	.tabs input[name="tab-control"]:nth-of-type(2):checked~ul>li:nth-child(2)>label {
+		background: rgba(0, 0, 0, 0.08);
+	}
+}
+
+.tabs input[name="tab-control"]:nth-of-type(2):checked~.slider {
+	transform: translateX(70%);
+}
+
+.tabs input[name="tab-control"]:nth-of-type(2):checked~.content>section:nth-child(2) {
+	display: block;
+}
+
+.tabs input[name="tab-control"]:nth-of-type(3):checked~ul>li:nth-child(3)>label {
+	cursor: default;
+	color: #428bff;
+}
+
+.tabs input[name="tab-control"]:nth-of-type(3):checked~ul>li:nth-child(3)>label svg {
+	fill: #428bff;
+}
+
+@media (max-width: 600px) {
+	.tabs input[name="tab-control"]:nth-of-type(3):checked~ul>li:nth-child(3)>label {
+		background: rgba(0, 0, 0, 0.08);
+	}
+}
+
+.tabs input[name="tab-control"]:nth-of-type(3):checked~.slider {
+	transform: translateX(150%);
+}
+
+.tabs input[name="tab-control"]:nth-of-type(3):checked~.content>section:nth-child(3) {
+	display: block;
+}
+
+.tabs input[name="tab-control"]:nth-of-type(4):checked~ul>li:nth-child(4)>label {
+	cursor: default;
+	color: #428bff;
+}
+
+.tabs input[name="tab-control"]:nth-of-type(4):checked~ul>li:nth-child(4)>label svg {
+	fill: #428bff;
+}
+
+@media (max-width: 600px) {
+	.tabs input[name="tab-control"]:nth-of-type(4):checked~ul>li:nth-child(4)>label {
+		background: rgba(0, 0, 0, 0.08);
+	}
+}
+
+.tabs input[name="tab-control"]:nth-of-type(4):checked~.slider {
+	transform: translateX(230%);
+}
+
+.tabs input[name="tab-control"]:nth-of-type(4):checked~.content>section:nth-child(4) {
+	display: block;
+}
+
+.tabs input[name="tab-control"]:nth-of-type(5):checked~ul>li:nth-child(5)>label {
+	cursor: default;
+	color: #428bff;
+}
+
+.tabs input[name="tab-control"]:nth-of-type(5):checked~ul>li:nth-child(5)>label svg {
+	fill: #428bff;
+}
+
+@media (max-width: 600px) {
+	.tabs input[name="tab-control"]:nth-of-type(5):checked~ul>li:nth-child(5)>label {
+		background: rgba(0, 0, 0, 0.08);
+	}
+}
+
+.tabs input[name="tab-control"]:nth-of-type(5):checked~.slider {
+	transform: translateX(310%);
+}
+
+.tabs input[name="tab-control"]:nth-of-type(5):checked~.content>section:nth-child(5) {
+	display: block;
+}
+
+@keyframes content {
+	from {
+		opacity: 0;
+		transform: translateY(5%);
+	}
+
+	to {
+		opacity: 1;
+		transform: translateY(0%);
+	}
+}
+
+@media (max-width: 1000px) {
+	.tabs ul li label {
+		white-space: initial;
+	}
+
+	.tabs ul li label br {
+		display: initial;
+	}
+
+	.tabs ul li label svg {
+		height: 1.5em;
+		margin-right: 0;
+	}
+}
+
+@media (max-width: 600px) {
+	.tabs ul li label {
+		padding: 5px;
+		border-radius: 5px;
+	}
+
+	.tabs ul li label span {
+		display: none;
+	}
+
+	.tabs .slider {
+		display: none;
+	}
+
+	.tabs .content {
+		margin-top: 20px;
+	}
+
+	.tabs .content section h2 {
+		display: block;
+		padding-bottom: 20px;
+	}
+}
+
+.align {
+	display: grid;
+	place-items: center;
+	padding: 10px;
+}
+
+.grid {
+	inline-size: 90%;
+	margin-inline: auto;
+	max-inline-size: 20rem;
+}
+
+.icons {
+	display: none;
+}
+
+.icon-login {
+	block-size: 1em;
+	display: inline-block;
+	fill: #eee;
+	inline-size: 1em;
+	vertical-align: middle;
+}
+
+input {
+	background-image: none;
+	border: 0;
+	color: inherit;
+	font: inherit;
+	margin: 0;
+	outline: 0;
+	padding: 0;
+	transition: background-color 0.3s;
+}
+
+input[type="submit"] {
+	cursor: pointer;
+}
+
+.form {
+	display: grid;
+	gap: 0.875rem;
+}
+
+.form input[type="password"],
+.form input[type="text"],
+.form input[type="submit"] {
+	inline-size: 100%;
+}
+
+.form-field {
+	display: flex;
+}
+
+.form-input {
+	flex: 1;
+}
+
+.login {
+	color: #141414;
+}
+
+.login label,
+.login input[type="text"],
+.login input[type="password"],
+.login input[type="submit"] {
+	border-radius: 0.25rem;
+	padding: 0.8rem;
+}
+
+.login label {
+	background-color: #428bff;
+	border-bottom-right-radius: 0;
+	border-top-right-radius: 0;
+	padding-inline: 1.25rem;
+}
+
+.login input[type="password"],
+.login input[type="text"] {
+	background-color: #c9deff;
+	border-bottom-left-radius: 0;
+	border-top-left-radius: 0;
+}
+
+.login input[type="password"]:focus,
+.login input[type="password"]:hover,
+.login input[type="text"]:focus,
+.login input[type="text"]:hover {
+	background-color: #b3d0ff;
+}
+
+.login input[type="submit"] {
+	background-color: #428bff;
+	color: #eee;
+	font-weight: 700;
+	text-transform: uppercase;
+}
+
+.login input[type="submit"]:focus,
+.login input[type="submit"]:hover {
+	background-color: #267aff;
+}
+
+table {
+	width: 100%;
+	border-collapse: collapse;
+	overflow: hidden;
+	border-radius: 5px;
+	table-layout: fixed;
+	word-wrap: break-word;
+}
+
+th,
+td {
+	padding: 15px;
+	background-color: rgba(201, 222, 255, 0.7);
+	color: #141414;
+}
+
+th {
+	text-align: left;
+}
+
+td {
+	font-family: monospace;
+	font-size: 14px;
+}
+
+td svg {
+	width: 18px;
+	vertical-align: top;
+}
+
+thead th {
+	background-color: #428bff;
+	color: #eee;
+}
+
+tbody tr {
+	transition: background-color 0.2s;
+}
+
+tbody tr:hover {
+	background-color: #b3d0ff;
+}
+
+@media (max-width: 570px) {
+	.align {
+		overflow-x: auto;
+		width: 100%;
+	}
+
+	table {
+		width: 100% !important;
+		vertical-align: bottom;
+	}
+
+	thead th {
+		vertical-align: top;
+	}
+}
+
+.check {
+	fill: green;
+}
+
+.xmark {
+	fill: red;
+}
+
+a {
+	text-decoration: none;
+}
+
+.sticky_sidebar a {
+	padding: 0 10px;
+	color: #428bff;
+}
+
+.sticky_sidebar a svg {
+	width: 22px;
+	fill: #eee;
+}
+
+ul.sticky_sidebar {
+	position: fixed;
+	top: 45%;
+	z-index: 9999;
+	background: #428bff;
+	-webkit-border-top-right-radius: 10px;
+	-webkit-border-bottom-right-radius: 10px;
+	-moz-border-radius-topright: 10px;
+	-moz-border-radius-bottomright: 10px;
+	border-top-right-radius: 10px;
+	border-bottom-right-radius: 10px;
+}
+
+ul.sticky_sidebar li {
+	padding: 10px 5px;
+}
+
+tr.blink_me.danger {
+	background-color: #ff0000;
+}
+
+tr.blink_me.warning {
+	background-color: #ffdd00;
+}
+
+tr.blink_me.danger:hover {
+	background-color: #b00000;
+}
+
+tr.blink_me.warning:hover {
+	background-color: #b09800;
+}
+
+.app-footer {
+	font-family: monospace;
+	font-size: 11px;
+	position: fixed;
+	bottom: 0px;
+	width: 100%;
+}
+
+.app-footer p {
+	width: 100%;
+	text-align: center;
+	background: #fbfbfb;
+	margin-bottom: 0;
+	padding: 4px 0;
+	border-top: 1px solid #ddd;
+}
+
 </style>
-<script> 
+<script>
+/*
+ * ParsVT Requirements Checker
+ * Copyright (C) 2026 ParsVT. Developers: Hamid Rabiei, Mohammad Hadadpour.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published
+ * by the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
 document.addEventListener('DOMContentLoaded', function(event) {
-var nVer = navigator.appVersion;
-var nAgt = navigator.userAgent;
-var browserName = navigator.appName;
-var fullVersion = '' + parseFloat(navigator.appVersion);
-var majorVersion = parseInt(navigator.appVersion, 10);
-var nameOffset, verOffset, ix;
-if ((verOffset = nAgt.indexOf('OPR')) != -1) {
-browserName = 'Opera';
-fullVersion = nAgt.substring(verOffset + 4);
-if ((verOffset = nAgt.indexOf('Version')) != -1)
-fullVersion = nAgt.substring(verOffset + 8);
-}
-else if ((verOffset = nAgt.indexOf('Edg')) != -1) {
-browserName = 'Microsoft Edge';
-fullVersion = nAgt.substring(verOffset + 4);
-}
-else if ((verOffset = nAgt.indexOf('MSIE')) != -1) {
-browserName = 'Microsoft Internet Explorer';
-fullVersion = nAgt.substring(verOffset + 5);
-}
-else if ((verOffset = nAgt.indexOf('Chrome')) != -1) {
-browserName = 'Chrome';
-fullVersion = nAgt.substring(verOffset + 7);
-}
-else if ((verOffset = nAgt.indexOf('Safari')) != -1) {
-browserName = 'Safari';
-fullVersion = nAgt.substring(verOffset + 7);
-if ((verOffset = nAgt.indexOf('Version')) != -1)
-fullVersion = nAgt.substring(verOffset + 8);
-}
-else if ((verOffset = nAgt.indexOf('Firefox')) != -1) {
-browserName = 'Firefox';
-fullVersion = nAgt.substring(verOffset + 8);
-}
-else if ((nameOffset = nAgt.lastIndexOf(' ') + 1) <
-(verOffset = nAgt.lastIndexOf('/'))) {
-browserName = nAgt.substring(nameOffset, verOffset);
-fullVersion = nAgt.substring(verOffset + 1);
-if (browserName.toLowerCase() == browserName.toUpperCase()) {
-browserName = navigator.appName;
-}
-}
-if ((ix = fullVersion.indexOf(';')) != -1)
-fullVersion = fullVersion.substring(0, ix);
-if ((ix = fullVersion.indexOf(' ')) != -1)
-fullVersion = fullVersion.substring(0, ix);
-majorVersion = parseInt('' + fullVersion, 10);
-if (isNaN(majorVersion)) {
-fullVersion = '' + parseFloat(navigator.appVersion);
-majorVersion = parseInt(navigator.appVersion, 10);
-}
-var test_canvas = document.createElement('canvas')
-var HMTL5 = (test_canvas.getContext) ? true : false
-var OSName = 'Unknown';
-if (window.navigator.userAgent.indexOf('Windows NT 10.0') != -1) OSName = 'Windows 10';
-if (window.navigator.userAgent.indexOf('Windows NT 6.3') != -1) OSName = 'Windows 8.1';
-if (window.navigator.userAgent.indexOf('Windows NT 6.2') != -1) OSName = 'Windows 8';
-if (window.navigator.userAgent.indexOf('Windows NT 6.1') != -1) OSName = 'Windows 7';
-if (window.navigator.userAgent.indexOf('Windows NT 6.0') != -1) OSName = 'Windows Vista';
-if (window.navigator.userAgent.indexOf('Windows NT 5.1') != -1) OSName = 'Windows XP';
-if (window.navigator.userAgent.indexOf('Windows NT 5.0') != -1) OSName = 'Windows 2000';
-if (window.navigator.userAgent.indexOf('Mac') != -1) OSName = 'Mac/iOS';
-if (window.navigator.userAgent.indexOf('X11') != -1) OSName = 'UNIX';
-if (window.navigator.userAgent.indexOf('Linux') != -1) OSName = 'Linux';
-var yes = '<?php echo ParsVT_Check_Requirements::$yes; ?>';
-var no = '<?php echo ParsVT_Check_Requirements::$no; ?>';
-document.getElementById('screenheight1').innerHTML = screen.height;
-document.getElementById('screenheight2').innerHTML = (screen.height < 768 ? no : yes);
-document.getElementById('screenwidth1').innerHTML = screen.width;
-document.getElementById('screenwidth2').innerHTML = (screen.width < 1025 ? no : yes);
-document.getElementById('userAgent1').innerHTML = navigator.userAgent;
-document.getElementById('userAgent2').innerHTML = yes;
-document.getElementById('cookieEnabled1').innerHTML = navigator.cookieEnabled;
-document.getElementById('cookieEnabled2').innerHTML = (navigator.cookieEnabled ? yes : no);
-document.getElementById('browserName1').innerHTML = browserName + ' v' + fullVersion;
-document.getElementById('browserName2').innerHTML = yes;
-document.getElementById('HTML1').innerHTML = HMTL5;
-document.getElementById('HTML2').innerHTML = (HMTL5 ? yes : no);
-document.getElementById('OS1').innerHTML = OSName;
-document.getElementById('OS2').innerHTML = yes;
+
+	var nVer = navigator.appVersion;
+	var nAgt = navigator.userAgent;
+	var browserName = navigator.appName;
+	var fullVersion = '' + parseFloat(navigator.appVersion);
+	var majorVersion = parseInt(navigator.appVersion, 10);
+	var nameOffset, verOffset, ix;
+
+	//In Opera, the true version is after "OPR" or after "Version"
+	if ((verOffset = nAgt.indexOf('OPR')) != -1) {
+		browserName = 'Opera';
+		fullVersion = nAgt.substring(verOffset + 4);
+		if ((verOffset = nAgt.indexOf('Version')) != -1)
+			fullVersion = nAgt.substring(verOffset + 8);
+	}
+	//In MS Edge on Android/iOS, the true version is after "EdgA"/"EdgiOS"
+	else if ((verOffset = nAgt.indexOf('EdgA')) != -1) {
+		browserName = 'Microsoft Edge';
+		fullVersion = nAgt.substring(verOffset + 5);
+	}
+	else if ((verOffset = nAgt.indexOf('EdgiOS')) != -1) {
+		browserName = 'Microsoft Edge';
+		fullVersion = nAgt.substring(verOffset + 7);
+	}
+	//In MS Edge, the true version is after "Edg" in userAgent
+	else if ((verOffset = nAgt.indexOf('Edg')) != -1) {
+		browserName = 'Microsoft Edge';
+		fullVersion = nAgt.substring(verOffset + 4);
+	}
+	//In MSIE, the true version is after "MSIE" in userAgent
+	else if ((verOffset = nAgt.indexOf('MSIE')) != -1) {
+		browserName = 'Microsoft Internet Explorer';
+		fullVersion = nAgt.substring(verOffset + 5);
+	}
+	//In Chrome, the true version is after "Chrome"
+	else if ((verOffset = nAgt.indexOf('Chrome')) != -1) {
+		browserName = 'Chrome';
+		fullVersion = nAgt.substring(verOffset + 7);
+	}
+	//In Safari, the true version is after "Safari" or after "Version"
+	else if ((verOffset = nAgt.indexOf('Safari')) != -1) {
+		browserName = 'Safari';
+		fullVersion = nAgt.substring(verOffset + 7);
+		if ((verOffset = nAgt.indexOf('Version')) != -1)
+			fullVersion = nAgt.substring(verOffset + 8);
+	}
+	//In Firefox, the true version is after "Firefox"
+	else if ((verOffset = nAgt.indexOf('Firefox')) != -1) {
+		browserName = 'Firefox';
+		fullVersion = nAgt.substring(verOffset + 8);
+	}
+	//In most other browsers, "name/version" is at the end of userAgent
+	else if ((nameOffset = nAgt.lastIndexOf(' ') + 1) <
+		(verOffset = nAgt.lastIndexOf('/'))) {
+		browserName = nAgt.substring(nameOffset, verOffset);
+		fullVersion = nAgt.substring(verOffset + 1);
+		if (browserName.toLowerCase() == browserName.toUpperCase()) {
+			browserName = navigator.appName;
+		}
+	}
+	//Trim the fullVersion string at semicolon/space if present
+	if ((ix = fullVersion.indexOf(';')) != -1)
+		fullVersion = fullVersion.substring(0, ix);
+	if ((ix = fullVersion.indexOf(' ')) != -1)
+		fullVersion = fullVersion.substring(0, ix);
+
+	majorVersion = parseInt('' + fullVersion, 10);
+	if (isNaN(majorVersion)) {
+		fullVersion = '' + parseFloat(navigator.appVersion);
+		majorVersion = parseInt(navigator.appVersion, 10);
+	}
+
+	var test_canvas = document.createElement('canvas') //Try and create sample canvas element
+	var HMTL5 = (test_canvas.getContext) ? true : false
+
+	var OSName = 'Unknown';
+	if (window.navigator.userAgent.indexOf('Windows NT 10.0') != -1) OSName = 'Windows 10/11';
+	if (window.navigator.userAgent.indexOf('Windows NT 6.3') != -1) OSName = 'Windows 8.1';
+	if (window.navigator.userAgent.indexOf('Windows NT 6.2') != -1) OSName = 'Windows 8';
+	if (window.navigator.userAgent.indexOf('Windows NT 6.1') != -1) OSName = 'Windows 7';
+	if (window.navigator.userAgent.indexOf('Windows NT 6.0') != -1) OSName = 'Windows Vista';
+	if (window.navigator.userAgent.indexOf('Windows NT 5.1') != -1) OSName = 'Windows XP';
+	if (window.navigator.userAgent.indexOf('Windows NT 5.0') != -1) OSName = 'Windows 2000';
+	if (window.navigator.userAgent.indexOf('Mac') != -1) OSName = 'Mac/iOS';
+	if (window.navigator.userAgent.indexOf('X11') != -1) OSName = 'UNIX';
+	if (window.navigator.userAgent.indexOf('Linux') != -1) OSName = 'Linux';
+	var yes = '<svg viewBox="0 0 448 512" class="check" aria-hidden="true" focusable="false"><use href="#icon-check" xlink:href="#icon-check"></use></svg>';
+	var no = '<svg viewBox="0 0 384 512" class="xmark" aria-hidden="true" focusable="false"><use href="#icon-xmark" xlink:href="#icon-xmark"></use></svg>';
+
+	function setText(id, value) {
+		var el = document.getElementById(id);
+		if (el) el.textContent = value;
+	}
+
+	function setIcon(id, html) {
+		var el = document.getElementById(id);
+		if (el) el.innerHTML = html;
+	}
+
+	setText('screenheight1', screen.height);
+	setIcon('screenheight2', (screen.height < 768 ? no : yes));
+
+	setText('screenwidth1', screen.width);
+	setIcon('screenwidth2', (screen.width < 1025 ? no : yes));
+
+	setText('userAgent1', navigator.userAgent);
+	setIcon('userAgent2', yes);
+
+	setText('cookieEnabled1', navigator.cookieEnabled);
+	setIcon('cookieEnabled2', (navigator.cookieEnabled ? yes : no));
+
+	setText('browserName1', browserName + ' v' + fullVersion);
+	setIcon('browserName2', yes);
+
+	setText('HTML1', HMTL5);
+	setIcon('HTML2', (HMTL5 ? yes : no));
+
+	setText('OS1', OSName);
+	setIcon('OS2', yes);
 });
+
 </script>
 </head>
 <body>
 <h1>Checking Pre-Requisites Before Installation ParsVT CRM</h1>
+<p style="text-align:center;color:#b00000;padding-bottom:15px;">This checker exposes server information. Remove it from the server after you have finished checking.</p>
 <div class="tabs">
 <input type="radio" id="tab1" name="tab-control" checked>
 <input type="radio" id="tab2" name="tab-control">
@@ -139,40 +2197,40 @@ document.getElementById('OS2').innerHTML = yes;
 <ul>
 <li title="Database Information">
 <label for="tab1" role="button">
-<svg viewBox="0 0 448 512">
-<use xlink:href="#icon-database"></use>
+<svg aria-hidden="true" focusable="false" viewBox="0 0 448 512">
+<use href="#icon-database" xlink:href="#icon-database"></use>
 </svg>
 <br><span>Database Info</span>
 </label>
 </li>
 <li title="PHP Extensions">
 <label for="tab2" role="button">
-<svg viewBox="0 0 640 512">
-<use xlink:href="#icon-php"></use>
+<svg aria-hidden="true" focusable="false" viewBox="0 0 640 512">
+<use href="#icon-php" xlink:href="#icon-php"></use>
 </svg>
 <br><span>PHP Extensions</span>
 </label>
 </li>
 <li title="PHP Configuration">
 <label for="tab3" role="button">
-<svg viewBox="0 0 640 512">
-<use xlink:href="#icon-config"></use>
+<svg aria-hidden="true" focusable="false" viewBox="0 0 640 512">
+<use href="#icon-config" xlink:href="#icon-config"></use>
 </svg>
 <br><span>PHP Config</span>
 </label>
 </li>
 <li title="Security Configuration">
 <label for="tab4" role="button">
-<svg viewBox="0 0 512 512">
-<use xlink:href="#icon-security"></use>
+<svg aria-hidden="true" focusable="false" viewBox="0 0 512 512">
+<use href="#icon-security" xlink:href="#icon-security"></use>
 </svg>
 <br><span>Security Config</span>
 </label>
 </li>
 <li title="Other Information">
 <label for="tab5" role="button">
-<svg viewBox="0 0 512 512">
-<use xlink:href="#icon-server"></use>
+<svg aria-hidden="true" focusable="false" viewBox="0 0 512 512">
+<use href="#icon-server" xlink:href="#icon-server"></use>
 </svg>
 <br><span>Other Info</span>
 </label>
@@ -183,90 +2241,78 @@ document.getElementById('OS2').innerHTML = yes;
 </div>
 <div class="content">
 <section>
-<?php
-$connection = false;
-$error = "";
-if (isset($_SESSION["hostname"], $_SESSION["database"], $_SESSION["username"], $_SESSION["password"]) || (isset( $_REQUEST["hostname"], $_REQUEST["database"], $_REQUEST["username"], $_REQUEST["password"]) && !empty($_REQUEST["hostname"]) && !empty($_REQUEST["database"]) && !empty($_REQUEST["username"]))) {
-if (isset($_REQUEST["hostname"], $_REQUEST["database"], $_REQUEST["username"], $_REQUEST["password"])) {
-$_SESSION["hostname"] = $_REQUEST["hostname"];
-$_SESSION["database"] = $_REQUEST["database"];
-$_SESSION["username"] = $_REQUEST["username"];
-$_SESSION["password"] = $_REQUEST["password"];
+<?php if ($connection && is_array($DbConf)) { ?>
+<div class="align">
+<h2>Database Information</h2>
+<h3>In database settings there are some recommended settings as well as some settings that we strongly recommend not to use.<br>So, first at all, we DO NOT recommend to have for SQL Mode set STRICT_TRANS_TABLE. We recommend STRICT_TRANS_TABLE turned off.</h3><br>
+<table>
+<thead><tr><th scope="col">Parameter</th><th scope="col">Current value</th><th scope="col">Recommended</th><th scope="col">Status</th></tr></thead>
+<tbody>
+<?php foreach ($DbConf as $key => $item) {
+$itemStatus = $item["status"] ?? false;
+$itemCurrent = $item["current"] ?? "";
+$itemRecommended = $item["recommended"] ?? false;
+$rowAttrs = "";
+if ($itemStatus) {
+$rowAttrs = 'class="blink_me danger"';
+if (!empty($item["help"])) {
+$rowAttrs .= ' data-toggle="tooltip" title="' . e($item["help"]) . '"';
 }
-$con = mysqli_connect($_SESSION["hostname"], $_SESSION["username"], $_SESSION["password"], $_SESSION["database"]);
-if (mysqli_connect_errno()) {
-$connection = false;
-$error = "<h3 style='color:red;'>Failed to connect to MySQL: " . mysqli_connect_error() . "</h3><br>";
-unset($_SESSION["hostname"]);
-unset($_SESSION["database"]);
-unset($_SESSION["username"]);
-unset($_SESSION["password"]);
+}
+echo "<tr " . $rowAttrs . "><td>" . e($key) . "</td>";
+if ($itemRecommended === false) {
+echo '<td colspan="3">' . e($itemCurrent) . "</td>";
 } else {
-$connection = true;
-$DbConf = ParsVT_Check_Requirements::getDbConf($con);
-echo "<div>";
-echo "<div class='align'>";
-echo "<h2>Database Information</h2><h3>In database settings there are some recommended settings as well as some settings that we strongly recommend not to use.<br>So, first at all, we DO NOT recommend to have for SQL Mode set STRICT_TRANS_TABLE. We recommend STRICT_TRANS_TABLE turned off.</h3><br>";
-echo "<table><thead><tr><th>Parameter</th><th>Current value</th><th>Recommended</th><th>Status</th></tr></thead><tbody>";
-foreach ($DbConf as $key => $item) {
-echo "<tr " . ($item["status"] ? 'class="blink_me danger" ' . (isset($item["help"]) && $item["status"] ? 'data-toggle="tooltip" title="' . $item["help"] . '" title="' . $item["help"] . '"' : "") : "") . "><td>" . $key . "</td>";
-if ($item["recommended"] === false) {
-echo '<td colspan="3">' . $item["current"] . "</td>";
-} else {
-echo "<td>" . $item["current"] . "</td>";
-echo "<td>" . $item["recommended"] . "</td>";
-echo "<td>" . ($item["status"] ? ParsVT_Check_Requirements::$no : ParsVT_Check_Requirements::$yes) . "</td>";
+echo "<td>" . e($itemCurrent) . "</td>";
+echo "<td>" . e($itemRecommended) . "</td>";
+echo "<td>" . ($itemStatus ? ParsVT_Check_Requirements::$no : ParsVT_Check_Requirements::$yes) . "</td>";
 }
 echo "</tr>";
-}
-echo "<div>";
-echo "<div>";
-echo "<div>";
-echo "</tbody></table>";
-echo "<div>";
-echo "</div>";
-}
-}
-if (!$connection) {
-?>
+} ?>
+</tbody>
+</table>
+</div>
+<?php } ?>
+<?php if (!$connection) { ?>
 <div id="loginForm">
 <div class="align">
 <h2>Database Information</h2>
 <h3>To obtain more information on MySQL requirements, please enter MySQL database connection information.</h3>
-<br><?php echo $error; ?>
+<?php if ($dbError !== "") { ?><h3 style="color:red;"><?php echo e($dbError); ?></h3><?php } ?>
 <div class="grid">
 <form method="POST" class="form login">
+<input type="hidden" name="csrf_token" value="<?php echo e($csrfToken); ?>">
 <div class="form-field">
 <label for="login-host">
-<svg viewBox="0 0 512 512" class="icon-login">
-<use xlink:href="#icon-server"></use>
+<svg aria-hidden="true" focusable="false" viewBox="0 0 512 512" class="icon-login">
+<use href="#icon-server" xlink:href="#icon-server"></use>
 </svg>
 </label>
-<input autocomplete="username" id="login-host" type="text" name="hostname" class="form-input" placeholder="Host name" value="<?php echo $_REQUEST["hostname"]; ?>" required>
+<input autocomplete="off" id="login-host" type="text" name="hostname" class="form-input" placeholder="Host name" value="<?php echo e($_POST["hostname"] ?? ""); ?>" required>
 </div>
 <div class="form-field">
 <label for="login-database">
-<svg viewBox="0 0 448 512" class="icon-login">
-<use xlink:href="#icon-database"></use>
+<svg aria-hidden="true" focusable="false" viewBox="0 0 448 512" class="icon-login">
+<use href="#icon-database" xlink:href="#icon-database"></use>
 </svg>
 </label>
-<input autocomplete="localhost" id="login-database" type="text" name="database" class="form-input" placeholder="Database name" value="<?php echo $_REQUEST["database"]; ?>" required>
+<input autocomplete="off" id="login-database" type="text" name="database" class="form-input" placeholder="Database name" value="<?php echo e($_POST["database"] ?? ""); ?>" required>
 </div>
 <div class="form-field">
 <label for="login-username">
-<svg viewBox="0 0 448 512" class="icon-login">
-<use xlink:href="#icon-user"></use>
+<svg aria-hidden="true" focusable="false" viewBox="0 0 448 512" class="icon-login">
+<use href="#icon-user" xlink:href="#icon-user"></use>
 </svg>
 </label>
-<input autocomplete="username" id="login-username" type="text" name="username" class="form-input" placeholder="Username"  value="<?php echo $_REQUEST["username"]; ?>" required>
+<input autocomplete="username" id="login-username" type="text" name="username" class="form-input" placeholder="Username" value="<?php echo e($_POST["username"] ?? ""); ?>" required>
 </div>
 <div class="form-field">
 <label for="login-password">
-<svg viewBox="0 0 448 512" class="icon-login">
-<use xlink:href="#icon-lock"></use>
+<svg aria-hidden="true" focusable="false" viewBox="0 0 448 512" class="icon-login">
+<use href="#icon-lock" xlink:href="#icon-lock"></use>
 </svg>
 </label>
-<input id="login-password" type="password" name="password" class="form-input" placeholder="Password"  value="<?php echo $_REQUEST["hostname"]; ?>">
+<input id="login-password" type="password" name="password" class="form-input" placeholder="Password" value="" autocomplete="current-password">
 </div>
 <div class="form-field"><input type="submit" value="Check Requirements"></div>
 </form>
@@ -282,25 +2328,27 @@ if (!$connection) {
 <table>
 <thead>
 <tr>
-<th>Library</th>
-<th>Mandatory</th>
-<th>Installed</th>
+<th scope="col">Library</th>
+<th scope="col">Mandatory</th>
+<th scope="col">Installed</th>
 </tr>
 </thead>
 <tbody>
 <?php
 foreach ($Libraries as $key => $item) {
 $help = $signature = "";
-if ($item["status"] == "No" && $item["mandatory"]) {
+$itemStatus = $item["status"] ?? "No";
+$itemMandatory = $item["mandatory"] ?? false;
+if ($itemStatus == "No" && $itemMandatory) {
 $signature = ' class="blink_me danger" ';
-} elseif ($item["status"] == "No") {
+} elseif ($itemStatus == "No") {
 $signature = ' class="blink_me warning" ';
 }
-if (isset($item["help"]) && $item["status"]) {
-$help = 'data-toggle="tooltip" title="' . $item["help"] . '" title="' . $item["help"] . '"';
+if (!empty($item["help"])) {
+$help = 'data-toggle="tooltip" title="' . e($item["help"]) . '"';
 }
-$icon = strtolower($item["status"]) == "yes" ? ParsVT_Check_Requirements::$yes : ParsVT_Check_Requirements::$no;
-echo "<tr  " . $signature . " " . $help . " ><td>" . $key . "</td><td>" . ($item["mandatory"] ? "Mandatory" : "Optional") . "</td><td>" . $icon . "</td></tr>";
+$icon = strtolower((string)$itemStatus) == "yes" ? ParsVT_Check_Requirements::$yes : ParsVT_Check_Requirements::$no;
+echo "<tr " . $signature . " " . $help . "><td>" . e($key) . "</td><td>" . ($itemMandatory ? "Mandatory" : "Optional") . "</td><td>" . $icon . "</td></tr>";
 }
 ?>
 </tbody>
@@ -314,22 +2362,32 @@ echo "<tr  " . $signature . " " . $help . " ><td>" . $key . "</td><td>" . ($item
 <table>
 <thead>
 <tr>
-<th>Parameter</th>
-<th>Current value</th>
-<th>Recommended</th>
-<th>Status</th>
+<th scope="col">Parameter</th>
+<th scope="col">Current value</th>
+<th scope="col">Recommended</th>
+<th scope="col">Status</th>
 </tr>
 </thead>
 <tbody>
 <?php
 foreach ($STABILITYCONF as $key => $item) {
-echo "<tr " . ($item["incorrect"] ? 'class="blink_me danger" ' . (isset($item["help"]) && $item["incorrect"] ? 'data-toggle="tooltip" title="' . $item["help"] . '" title="' . $item["help"] . '"' : "") : "") . '><td>' . $key . "</td>";
-if ($item["recommended"] === false) {
-echo ' <td colspan="2">' . $item["current"] . "</td>";
-} else {
-echo "<td>" . $item["current"] . "</td><td>" . $item["recommended"] . "</td>";
+$itemIncorrect = $item["incorrect"] ?? false;
+$itemCurrent = $item["current"] ?? "";
+$itemRecommended = $item["recommended"] ?? false;
+$rowAttrs = "";
+if ($itemIncorrect) {
+$rowAttrs = 'class="blink_me danger"';
+if (!empty($item["help"])) {
+$rowAttrs .= ' data-toggle="tooltip" title="' . e($item["help"]) . '"';
 }
-echo "<td>" . ($item["incorrect"] ? ParsVT_Check_Requirements::$no : ParsVT_Check_Requirements::$yes) . "</td>";
+}
+echo "<tr " . $rowAttrs . "><td>" . e($key) . "</td>";
+if ($itemRecommended === false) {
+echo '<td colspan="2">' . e($itemCurrent) . "</td>";
+} else {
+echo "<td>" . e($itemCurrent) . "</td><td>" . e($itemRecommended) . "</td>";
+}
+echo "<td>" . ($itemIncorrect ? ParsVT_Check_Requirements::$no : ParsVT_Check_Requirements::$yes) . "</td>";
 echo "</tr>";
 }
 ?>
@@ -344,13 +2402,13 @@ echo "</tr>";
 <table>
 <thead>
 <tr>
-<th>Parameter</th>
-<th>Current value</th>
-<th>Recommended</th>
-<th>Status</th>
+<th scope="col">Parameter</th>
+<th scope="col">Current value</th>
+<th scope="col">Recommended</th>
+<th scope="col">Status</th>
 </tr>
 </thead>
-<tbody><?php foreach ($Security as $key => $item) {echo '<tr ' . ($item['status'] ? 'class="blink_me danger" ' . ((isset($item['help']) && $item['status']) ? 'data-toggle="tooltip" title="' . $item['help'] . '" title="' . $item['help'] . '"' : '') : '') . '>';echo '<td>' . $key . '</td><td>' . $item['current'] . '</td><td>' . $item['recommended'] . '</td><td>' . ($item['status'] ? ParsVT_Check_Requirements::$no : ParsVT_Check_Requirements::$yes) . '</td></tr>';}?></tbody>
+<tbody><?php foreach ($Security as $key => $item) {$itemStatus = $item["status"] ?? false;$rowAttrs = "";if ($itemStatus) {$rowAttrs = 'class="blink_me danger"';if (!empty($item["help"])) {$rowAttrs .= ' data-toggle="tooltip" title="' . e($item["help"]) . '"';}}echo "<tr " . $rowAttrs . ">";echo "<td>" . e($key) . "</td><td>" . e($item["current"] ?? "") . "</td><td>" . e($item["recommended"] ?? "") . "</td><td>" . ($itemStatus ? ParsVT_Check_Requirements::$no : ParsVT_Check_Requirements::$yes) . "</td></tr>";}?></tbody>
 </table>
 </div>
 </section>
@@ -361,11 +2419,11 @@ echo "</tr>";
 <table>
 <thead>
 <tr>
-<th>Parameter</th>
-<th colspan="2">Value</th>
+<th scope="col">Parameter</th>
+<th scope="col" colspan="2">Value</th>
 </tr>
 </thead>
-<tbody><?php foreach($SYSINFO as $key=>$item){echo "<tr><td>".$key.'</label></td><td colspan="2">'.$item."</td></tr>";} ?></tbody>
+<tbody><?php foreach($SYSINFO as $key=>$item){echo "<tr><td>".e($key).'</td><td colspan="2">'.e($item)."</td></tr>";} ?></tbody>
 </table>
 </div>
 <div class='align'>
@@ -373,9 +2431,9 @@ echo "</tr>";
 <table>
 <thead>
 <tr>
-<th>Parameter</th>
-<th colspan="2">Value</th>
-<th>Status</th>
+<th scope="col">Parameter</th>
+<th scope="col" colspan="2">Value</th>
+<th scope="col">Status</th>
 </tr>
 </thead>
 <tbody>
@@ -421,21 +2479,21 @@ echo "</tr>";
 </div>
 </div>
 <footer class='app-footer'>
-<p><span>Version</span> - 1.0.2 &nbsp;|&nbsp; <span>Patch</span> - 14020929 &nbsp;|&nbsp; <span>© 2024 <a href="https://parsvt.com" target="_blank">ParsVT Group</a>.</span></p>
+<p><span>Version</span> - 1.1.0 &nbsp;|&nbsp; <span>Patch</span> - 14051007 &nbsp;|&nbsp; <span>© 2026 <a href="https://parsvt.com" target="_blank" rel="noopener">ParsVT</a></span></p>
 </footer>
 <ul class="sticky_sidebar">
 <li>
 <a href="#" onClick="window.location.reload();">
-<svg viewBox="0 0 512 512">
-<use xlink:href="#icon-refresh"></use>
+<svg aria-hidden="true" focusable="false" viewBox="0 0 512 512">
+<use href="#icon-refresh" xlink:href="#icon-refresh"></use>
 </svg>
 </a>
 </li>
 <?php if ($connection) { ?>
 <li>
-<a href="<?php echo htmlspecialchars($_SERVER["PHP_SELF"]); ?>?action=reset">
-<svg viewBox="0 0 512 512">
-<use xlink:href="#icon-logout"></use>
+<a href="<?php echo e($_SERVER["SCRIPT_NAME"] ?? "/index.php"); ?>?action=reset&amp;token=<?php echo e($csrfToken); ?>">
+<svg aria-hidden="true" focusable="false" viewBox="0 0 512 512">
+<use href="#icon-logout" xlink:href="#icon-logout"></use>
 </svg>
 </a>
 </li>

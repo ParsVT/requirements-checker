@@ -1,0 +1,3 @@
+# Local vtiger configuration: the checker loads it when deployed in a
+# vtiger root, but real database credentials must never be committed.
+config.inc.php
