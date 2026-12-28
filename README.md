@@ -12,7 +12,10 @@ requirements.
 
 ## Requirements
 
-- PHP 7.4.x – 8.3.x (up to 8.3.38)
+- PHP: ParsVT currently supports 5.6.x – 8.3.x (up to 8.3.38), which is
+  what the PHP tab validates against. The checker itself also runs
+  unchanged on newer PHP versions (8.4, 8.5, 8.6, ...) so such a server
+  is reported as outside the ParsVT-supported range instead of erroring.
 - ionCube Loader (the checker reports the latest version it knows about)
 - MySQL or MariaDB — only for the Database Information tab
   (recommended collation: `utf8mb4_unicode_ci`)

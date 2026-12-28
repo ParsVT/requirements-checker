@@ -20,38 +20,18 @@
 class ParsVT_Check_Requirements {
     public static $displayCapacity = true;
     // Kept in sync with ParsVT_Configuration_Model::$latest_ioncube.
-    public static $latest_ioncube = "15.5.0";
+    public static $latest_ioncube = "15.5.1";
     public static $yes = '<svg viewBox="0 0 448 512" class="check" aria-hidden="true" focusable="false"><use href="#icon-check" xlink:href="#icon-check"></use></svg>';
     public static $no = '<svg viewBox="0 0 384 512" class="xmark" aria-hidden="true" focusable="false"><use href="#icon-xmark" xlink:href="#icon-xmark"></use></svg>';
 
-    // Supported PHP range, aligned with the current ParsVT Configuration model
-    // (PHP row max is 8.3.38 there; recommended series is picked dynamically).
-    private static $phpMin = "7.4.0";
+    // ParsVT-supported PHP range, validated by the PHP row below (the
+    // ParsVT Configuration model's max is 8.3.38). The checker code itself
+    // is kept within PHP 5.6 syntax/functions so it also *runs* unchanged
+    // on newer PHP versions (8.4, 8.5, 8.6, ...) when used to inspect such
+    // a server — it will then correctly report the PHP version as outside
+    // the ParsVT-supported range instead of silently passing it.
+    private static $phpMin = "5.6.0";
     private static $phpMax = "8.3.38";
-
-    /*
-    Errors level.
-    @var string[]
-    */
-
-    private static $levelNames = [
-        E_ERROR => "E_ERROR",
-        E_WARNING => "E_WARNING",
-        E_PARSE => "E_PARSE",
-        E_NOTICE => "E_NOTICE",
-        E_STRICT => "E_STRICT",
-        E_CORE_ERROR => "E_CORE_ERROR",
-        E_CORE_WARNING => "E_CORE_WARNING",
-        E_COMPILE_ERROR => "E_COMPILE_ERROR",
-        E_COMPILE_WARNING => "E_COMPILE_WARNING",
-        E_USER_ERROR => "E_USER_ERROR",
-        E_USER_WARNING => "E_USER_WARNING",
-        E_USER_NOTICE => "E_USER_NOTICE",
-        E_RECOVERABLE_ERROR => "E_RECOVERABLE_ERROR",
-        E_DEPRECATED => "E_DEPRECATED",
-        E_USER_DEPRECATED => "E_USER_DEPRECATED",
-        //E_ALL => "E_ALL",
-    ];
 
     /*
     List of libraries.
@@ -153,7 +133,9 @@ class ParsVT_Check_Requirements {
 
         // Recommended PHP series follows the current PHP version, exactly as
         // in the Configuration model. validatePhp() separately enforces the
-        // supported range [phpMin, phpMax].
+        // ParsVT-supported range [phpMin, phpMax] (5.6.0 – 8.3.38), so a
+        // server running PHP 8.4+ is reported as unsupported even though
+        // this checker itself runs fine there.
         if (version_compare(PHP_VERSION, "5.6.0") >= 0 && version_compare(PHP_VERSION, "7.4.33") <= 0) {
             $phpRecommended = "7.4.x";
         } elseif (version_compare(PHP_VERSION, "7.4.33") > 0) {
@@ -330,7 +312,7 @@ class ParsVT_Check_Requirements {
             // Synthetic keys (PHP, ionCube loader, Encoder version) are not
             // present in ini_get_all(); missing directives (e.g.
             // mbstring.func_overload, removed in PHP 8) fall back to "".
-            $value["current"] = $ini[$key] ?? "";
+            $value["current"] = isset($ini[$key]) ? $ini[$key] : "";
             if (isset($value["fn"])) {
                 $value = call_user_func_array([__CLASS__, $value["fn"]], [$value, false]);
                 unset($value["fn"]);
@@ -397,8 +379,8 @@ class ParsVT_Check_Requirements {
         if (PHP_SAPI === "cli-server") {
             return null;
         }
-        $host = $_SERVER["HTTP_HOST"] ?? "";
-        $scriptName = $_SERVER["SCRIPT_NAME"] ?? "";
+        $host = isset($_SERVER["HTTP_HOST"]) ? $_SERVER["HTTP_HOST"] : "";
+        $scriptName = isset($_SERVER["SCRIPT_NAME"]) ? $_SERVER["SCRIPT_NAME"] : "";
         if ($host === "" || $scriptName === "") {
             return null;
         }
@@ -460,7 +442,7 @@ class ParsVT_Check_Requirements {
     public static function getSecurityConf($onlyError = false) {
         // The entry scripts turn display_errors off to keep the page clean;
         // report the value captured before that override when available.
-        $displayErrors = $GLOBALS["PARSVT_CHECKER_ORIGINAL_DISPLAY_ERRORS"] ?? ini_get("display_errors");
+        $displayErrors = isset($GLOBALS["PARSVT_CHECKER_ORIGINAL_DISPLAY_ERRORS"]) ? $GLOBALS["PARSVT_CHECKER_ORIGINAL_DISPLAY_ERRORS"] : ini_get("display_errors");
         $isHttps = self::isHttpsRequest();
         $directiveValues = [
             "display_errors" => [
@@ -654,7 +636,7 @@ class ParsVT_Check_Requirements {
     }
 
     public static function GetDBStatus($con) {
-        $database = (string)($_SESSION["database"] ?? "");
+        $database = (string)(isset($_SESSION["database"]) ? $_SESSION["database"] : "");
         $default_collation_name = "Unknown";
         $default_character_set_name = "";
         $stmt = @mysqli_prepare($con, "SELECT default_collation_name, default_character_set_name FROM information_schema.SCHEMATA WHERE schema_name = ?");
@@ -666,13 +648,25 @@ class ParsVT_Check_Requirements {
             $stmt->close();
             return [true, "Unknown"];
         }
-        $result = $stmt->get_result();
-        if ($result) {
-            while ($row = $result->fetch_assoc()) {
-                $default_collation_name = (string)$row["default_collation_name"];
-                $default_character_set_name = (string)$row["default_character_set_name"];
+        // get_result() needs mysqlnd, which is not guaranteed on PHP 5.6
+        // setups; fall back to bind_result() there.
+        if (method_exists($stmt, "get_result")) {
+            $result = $stmt->get_result();
+            if ($result) {
+                while ($row = $result->fetch_assoc()) {
+                    $default_collation_name = (string)$row["default_collation_name"];
+                    $default_character_set_name = (string)$row["default_character_set_name"];
+                }
+                $result->free();
             }
-            $result->free();
+        } else {
+            $boundCollation = null;
+            $boundCharset = null;
+            $stmt->bind_result($boundCollation, $boundCharset);
+            while ($stmt->fetch()) {
+                $default_collation_name = (string)$boundCollation;
+                $default_character_set_name = (string)$boundCharset;
+            }
         }
         $stmt->close();
         if ($default_character_set_name === "") {
@@ -804,11 +798,16 @@ class ParsVT_Check_Requirements {
         // full SHOW VARIABLES output (hundreds of rows on modern servers).
         $wantedVars = ["max_allowed_packet", "key_buffer_size", "query_cache_size", "tmp_table_size", "max_heap_table_size", "innodb_buffer_pool_size", "innodb_log_file_size", "innodb_lock_wait_timeout", "wait_timeout", "interactive_timeout", "sql_mode", "log_error", "max_connections", "thread_cache_size", "innodb_buffer_pool_instances", "innodb_io_capacity_max", "innodb_file_per_table", "innodb_stats_on_metadata", "tx_isolation", "transaction_isolation", "log_bin_trust_function_creators"];
         $result = @mysqli_query($con, "SHOW VARIABLES WHERE Variable_name IN ('" . implode("','", $wantedVars) . "')");
+        if (!$result) {
+            // SHOW ... WHERE is unavailable on the oldest servers (MySQL 5.6
+            // and earlier dialect); fall back to the unfiltered form.
+            $result = @mysqli_query($con, "SHOW VARIABLES");
+        }
         if ($result) {
             while ($row = mysqli_fetch_array($result, MYSQLI_ASSOC)) {
-                $name = $row["Variable_name"] ?? ($row["variable_name"] ?? null);
+                $name = isset($row["Variable_name"]) ? $row["Variable_name"] : (isset($row["variable_name"]) ? $row["variable_name"] : null);
                 if ($name !== null) {
-                    $conf[(string)$name] = (string)($row["Value"] ?? ($row["value"] ?? ""));
+                    $conf[(string)$name] = (string)(isset($row["Value"]) ? $row["Value"] : (isset($row["value"]) ? $row["value"] : ""));
                 }
             }
             mysqli_free_result($result);
@@ -823,26 +822,34 @@ class ParsVT_Check_Requirements {
             }
         }
         foreach (["innodb_lock_wait_timeout", "wait_timeout", "interactive_timeout", "sql_mode", "log_error", "max_connections", "thread_cache_size", "innodb_buffer_pool_instances", "innodb_io_capacity_max"] as $plainVar) {
-            $directiveValues[$plainVar]["current"] = $conf[$plainVar] ?? "Unknown";
+            $directiveValues[$plainVar]["current"] = isset($conf[$plainVar]) ? $conf[$plainVar] : "Unknown";
         }
         $directiveValues["innodb_file_per_table"]["current"] = isset($conf["innodb_file_per_table"]) ? ucfirst(strtolower($conf["innodb_file_per_table"])) : "Unknown";
         $directiveValues["innodb_stats_on_metadata"]["current"] = isset($conf["innodb_stats_on_metadata"]) ? ucfirst(strtolower($conf["innodb_stats_on_metadata"])) : "Unknown";
 
-        $username = (string)($_SESSION["username"] ?? "");
+        $username = (string)(isset($_SESSION["username"]) ? $_SESSION["username"] : "");
         $pattern = "%" . addcslashes($username, "%_\\") . "%";
         $log_bin_trust_function_creators_current = "Off";
         $log_bin_trust_function_creators_status = true;
-        $stmt = @mysqli_prepare($con, "SELECT DISTINCT * FROM information_schema.user_privileges WHERE IS_GRANTABLE = 'YES' AND (PRIVILEGE_TYPE LIKE 'SUPER' OR PRIVILEGE_TYPE LIKE 'CREATE ROUTINE' OR PRIVILEGE_TYPE LIKE 'TRIGGER') AND GRANTEE LIKE ?");
+        $stmt = @mysqli_prepare($con, "SELECT 1 FROM information_schema.user_privileges WHERE IS_GRANTABLE = 'YES' AND (PRIVILEGE_TYPE LIKE 'SUPER' OR PRIVILEGE_TYPE LIKE 'CREATE ROUTINE' OR PRIVILEGE_TYPE LIKE 'TRIGGER') AND GRANTEE LIKE ?");
         if ($stmt) {
             $stmt->bind_param("s", $pattern);
             if ($stmt->execute()) {
-                $result2 = $stmt->get_result();
-                if ($result2 && $result2->num_rows > 0) {
+                $hasPrivilege = false;
+                if (method_exists($stmt, "get_result")) {
+                    $result2 = $stmt->get_result();
+                    $hasPrivilege = ($result2 && $result2->num_rows > 0);
+                    if ($result2) {
+                        $result2->free();
+                    }
+                } else {
+                    $boundOne = null;
+                    $stmt->bind_result($boundOne);
+                    $hasPrivilege = (bool)$stmt->fetch();
+                }
+                if ($hasPrivilege) {
                     $log_bin_trust_function_creators_current = "On";
                     $log_bin_trust_function_creators_status = false;
-                }
-                if ($result2) {
-                    $result2->free();
                 }
             }
             $stmt->close();
@@ -965,7 +972,7 @@ class ParsVT_Check_Requirements {
         $values["SAPI"] = PHP_SAPI;
         $values["INI_FILE"] = !function_exists("php_ini_loaded_file") || self::exec_disabled("php_ini_loaded_file") ? "Unable to show for security reasons" : @php_ini_loaded_file();
         $values["INI_FILES"] = !function_exists("php_ini_scanned_files") || self::exec_disabled("php_ini_scanned_files") ? "Unable to show for security reasons" : @php_ini_scanned_files();
-        $values["LOG_FILE"] = $iniAll["error_log"]["local_value"] ?? "";
+        $values["LOG_FILE"] = isset($iniAll["error_log"]["local_value"]) ? $iniAll["error_log"]["local_value"] : "";
         return $values;
     }
 
@@ -976,7 +983,7 @@ class ParsVT_Check_Requirements {
     */
 
     public static function validateGreater($row, $isCli) {
-        $current = trim((string)($row["current"] ?? ""));
+        $current = trim((string)(isset($row["current"]) ? $row["current"] : ""));
         if ($current === "") {
             $row["incorrect"] = true;
         } elseif (is_numeric($current)) {
@@ -998,7 +1005,7 @@ class ParsVT_Check_Requirements {
     */
 
     public static function validateGreaterMb($row, $isCli) {
-        $current = trim((string)($row["current"] ?? ""));
+        $current = trim((string)(isset($row["current"]) ? $row["current"] : ""));
         if ($current === "-1") {
             // -1 means "unlimited" (e.g. memory_limit).
             $row["current"] = "Unlimited";
@@ -1019,8 +1026,8 @@ class ParsVT_Check_Requirements {
     */
 
     public static function validateOnOff($row, $isCli) {
-        $current = self::iniBoolValue($row["current"] ?? null);
-        if ($current !== self::iniBoolValue($row["recommended"] ?? "Off")) {
+        $current = self::iniBoolValue(isset($row["current"]) ? $row["current"] : null);
+        if ($current !== self::iniBoolValue(isset($row["recommended"]) ? $row["recommended"] : "Off")) {
             $row["incorrect"] = true;
         }
         $row["current"] = $current ? "On" : "Off";
@@ -1034,7 +1041,7 @@ class ParsVT_Check_Requirements {
     */
 
     public static function validateOnOffInt($row, $isCli) {
-        $current = trim((string)($row["current"] ?? ""));
+        $current = trim((string)(isset($row["current"]) ? $row["current"] : ""));
         if (!$isCli && strtolower($current) !== "on") {
             if (!is_numeric($current) || (int)$current < 4096) {
                 $row["incorrect"] = true;
@@ -1050,7 +1057,7 @@ class ParsVT_Check_Requirements {
     */
 
     public static function validateEqual($row, $isCli) {
-        if ((int)($row["current"] ?? 0) !== (int)$row["recommended"]) {
+        if ((int)(isset($row["current"]) ? $row["current"] : 0) !== (int)$row["recommended"]) {
             $row["incorrect"] = true;
         }
         return $row;
@@ -1058,15 +1065,15 @@ class ParsVT_Check_Requirements {
 
     /*
     Validate php version. The displayed "recommended" series is dynamic
-    (see getStabilitIniConf); correctness is judged against the supported
-    range [7.4.0, max], so PHP 8.1/8.2 pass while 8.4+ are flagged.
+    (see getStabilitIniConf); correctness is judged against the
+    ParsVT-supported range [phpMin, max] (5.6.0 – 8.3.38).
     @param mixed $row
     @return mixed
     */
 
     public static function validatePhp($row, $isCli) {
-        $current = (string)($row["current"] ?? PHP_VERSION);
-        $max = (string)($row["max"] ?? self::$phpMax);
+        $current = (string)(isset($row["current"]) ? $row["current"] : PHP_VERSION);
+        $max = (string)(isset($row["max"]) ? $row["max"] : self::$phpMax);
         if (version_compare($current, self::$phpMin, "<") || version_compare($current, $max, ">")) {
             $row["incorrect"] = true;
         }
@@ -1076,7 +1083,7 @@ class ParsVT_Check_Requirements {
     public static function GetIonCubeLoaderVersion() {
         if (function_exists("ioncube_loader_iversion")) {
             $version = (int)ioncube_loader_iversion();
-            return sprintf("%d.%d.%d", intdiv($version, 10000), intdiv($version, 100) % 100, $version % 100);
+            return sprintf("%d.%d.%d", (int)($version / 10000), (int)(($version / 100) % 100), $version % 100);
         }
         return "Not found!";
     }
@@ -1103,7 +1110,18 @@ class ParsVT_Check_Requirements {
         $version = self::GetIonCubeLoaderVersion();
         $row["current"] = $version;
         $row["recommended"] = self::$latest_ioncube;
-        if (!function_exists("ioncube_loader_iversion") || version_compare($version, "14.0.0", "<")) {
+        // The newest loader generation available depends on the PHP version
+        // (10.x is the last for PHP 5.6/7.1, 14.x+ covers 7.2 and later), so
+        // the minimum acceptable version follows the running PHP instead of
+        // flagging every legacy server as incorrect.
+        if (version_compare(PHP_VERSION, "7.2.0") >= 0) {
+            $minimumVersion = "14.0.0";
+        } elseif (version_compare(PHP_VERSION, "5.6.0") >= 0) {
+            $minimumVersion = "10.0.0";
+        } else {
+            $minimumVersion = "8.0.0";
+        }
+        if (!function_exists("ioncube_loader_iversion") || version_compare($version, $minimumVersion, "<")) {
             $row["incorrect"] = true;
         }
         return $row;
@@ -1121,7 +1139,7 @@ class ParsVT_Check_Requirements {
         // ParsVT_Configuration_Model::validateTimezone(). Note ini_get()
         // reports "UTC" when php.ini sets nothing, so the ini value is only
         // a fallback for the standalone (non-vtiger) deployment.
-        $timezone = trim((string)(($GLOBALS["default_timezone"] ?? "") ?: (ini_get("date.timezone") ?: "")));
+        $timezone = trim((string)(((isset($GLOBALS["default_timezone"]) ? $GLOBALS["default_timezone"] : "") ?: (ini_get("date.timezone") ?: ""))));
         if ($timezone === "") {
             $row["current"] = "(not set)";
             $row["incorrect"] = true;
@@ -1150,7 +1168,29 @@ class ParsVT_Check_Requirements {
             $levels[] = "E_ALL";
             $value &= ~E_ALL;
         }
-        foreach (static::$levelNames as $level => $name) {
+        // Built here (instead of a static property) so a future PHP that
+        // drops the E_STRICT constant (merged into E_ALL since PHP 8.4)
+        // cannot break class loading.
+        $levelNames = [
+            E_ERROR => "E_ERROR",
+            E_WARNING => "E_WARNING",
+            E_PARSE => "E_PARSE",
+            E_NOTICE => "E_NOTICE",
+            E_CORE_ERROR => "E_CORE_ERROR",
+            E_CORE_WARNING => "E_CORE_WARNING",
+            E_COMPILE_ERROR => "E_COMPILE_ERROR",
+            E_COMPILE_WARNING => "E_COMPILE_WARNING",
+            E_USER_ERROR => "E_USER_ERROR",
+            E_USER_WARNING => "E_USER_WARNING",
+            E_USER_NOTICE => "E_USER_NOTICE",
+            E_RECOVERABLE_ERROR => "E_RECOVERABLE_ERROR",
+            E_DEPRECATED => "E_DEPRECATED",
+            E_USER_DEPRECATED => "E_USER_DEPRECATED",
+        ];
+        if (defined("E_STRICT")) {
+            $levelNames[E_STRICT] = "E_STRICT";
+        }
+        foreach ($levelNames as $level => $name) {
             if (($value & $level) == $level) {
                 $levels[] = $name;
             }
@@ -1167,7 +1207,7 @@ class ParsVT_Check_Requirements {
     public static function validateErrorReporting($row, $isCli) {
         // error_reporting() is always an int; use the value captured by the
         // entry script before it zeroes reporting to keep the page clean.
-        $original = $GLOBALS["PARSVT_CHECKER_ORIGINAL_ERROR_REPORTING"] ?? error_reporting();
+        $original = isset($GLOBALS["PARSVT_CHECKER_ORIGINAL_ERROR_REPORTING"]) ? $GLOBALS["PARSVT_CHECKER_ORIGINAL_ERROR_REPORTING"] : error_reporting();
         $errorReporting = self::error2string((int)$original);
         if (in_array("E_DEPRECATED", $errorReporting, true) || in_array("E_STRICT", $errorReporting, true) || in_array("E_WARNING", $errorReporting, true) || in_array("E_NOTICE", $errorReporting, true) || in_array("E_ALL", $errorReporting, true)) {
             $row["incorrect"] = true;
@@ -1224,7 +1264,7 @@ class ParsVT_Check_Requirements {
     }
 
     public static function getRemoteIP($onlyIP = false) {
-        $address = (string)($_SERVER["REMOTE_ADDR"] ?? "");
+        $address = (string)(isset($_SERVER["REMOTE_ADDR"]) ? $_SERVER["REMOTE_ADDR"] : "");
         $remote_ip = [];
         //Append the NGINX X-Real-IP header, if set
         if (!empty($_SERVER["HTTP_X_REAL_IP"])) {

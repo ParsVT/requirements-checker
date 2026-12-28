@@ -28,12 +28,13 @@ error_reporting(0);
 require_once __DIR__ . "/config.php";
 $isHttps = ParsVT_Check_Requirements::isHttpsRequest();
 if (session_status() === PHP_SESSION_NONE) {
-session_start([
-"cookie_httponly" => true,
-"cookie_samesite" => "Lax",
-"cookie_secure" => $isHttps,
-"use_strict_mode" => true,
-]);
+// The session_start() options array needs PHP 7.0; ini_set() works on
+// PHP 5.6 too (session.cookie_samesite is silently ignored before PHP 7.3).
+ini_set("session.cookie_httponly", "1");
+ini_set("session.cookie_samesite", "Lax");
+ini_set("session.cookie_secure", $isHttps ? "1" : "0");
+ini_set("session.use_strict_mode", "1");
+session_start();
 }
 if (!headers_sent()) {
 // Protect this tool page itself; the Security tab verifies the same
@@ -53,32 +54,42 @@ if (isset($_GET["__parsvt_headers_probe"])) {
 // (including a possible database connection) for every page load.
 exit;
 }
+if (!function_exists("newCsrfToken")) {
+function newCsrfToken() {
+// random_bytes() needs PHP 7.0; fall back to OpenSSL on PHP 5.6.
+if (function_exists("random_bytes")) {
+return bin2hex(random_bytes(32));
+}
+$bytes = openssl_random_pseudo_bytes(32);
+return $bytes !== false ? bin2hex($bytes) : bin2hex(sha1(uniqid(mt_rand(), true), true));
+}
+}
 if (empty($_SESSION["csrf_token"])) {
-$_SESSION["csrf_token"] = bin2hex(random_bytes(32));
+$_SESSION["csrf_token"] = newCsrfToken();
 }
 $csrfToken = (string)$_SESSION["csrf_token"];
 if (!function_exists("e")) {
 function e($value) {
-return htmlspecialchars((string)$value, ENT_QUOTES, "UTF-8");
+return htmlspecialchars(is_scalar($value) ? (string)$value : "", ENT_QUOTES, "UTF-8");
 }
 }
-if (isset($_GET["action"]) && $_GET["action"] === "reset" && isset($_GET["token"]) && hash_equals($csrfToken, (string)$_GET["token"])) {
+if (isset($_GET["action"]) && $_GET["action"] === "reset" && isset($_GET["token"]) && is_string($_GET["token"]) && hash_equals($csrfToken, $_GET["token"])) {
 unset($_SESSION["hostname"]);
 unset($_SESSION["database"]);
 unset($_SESSION["username"]);
 unset($_SESSION["password"]);
 $_SESSION["logout"] = true;
-header("Location: " . ($_SERVER["SCRIPT_NAME"] ?? "/index.php"));
+header("Location: " . (isset($_SERVER["SCRIPT_NAME"]) ? $_SERVER["SCRIPT_NAME"] : "/index.php"));
 exit();
 } elseif (empty($_SESSION["logout"])) {
 $configFile = __DIR__ . "/config.inc.php";
 if (file_exists($configFile)) {
 require_once $configFile;
 if (isset($dbconfig) && is_array($dbconfig) && !empty($dbconfig)) {
-$_SESSION["hostname"] = $dbconfig["db_server"] ?? "";
-$_SESSION["database"] = $dbconfig["db_name"] ?? "";
-$_SESSION["username"] = $dbconfig["db_username"] ?? "";
-$_SESSION["password"] = $dbconfig["db_password"] ?? "";
+$_SESSION["hostname"] = isset($dbconfig["db_server"]) ? $dbconfig["db_server"] : "";
+$_SESSION["database"] = isset($dbconfig["db_name"]) ? $dbconfig["db_name"] : "";
+$_SESSION["username"] = isset($dbconfig["db_username"]) ? $dbconfig["db_username"] : "";
+$_SESSION["password"] = isset($dbconfig["db_password"]) ? $dbconfig["db_password"] : "";
 }
 }
 }
@@ -88,19 +99,20 @@ $_SESSION["password"] = $dbconfig["db_password"] ?? "";
 $connection = false;
 $dbError = "";
 $DbConf = null;
-$isPost = (($_SERVER["REQUEST_METHOD"] ?? "") === "POST");
+$isPost = ((isset($_SERVER["REQUEST_METHOD"]) ? $_SERVER["REQUEST_METHOD"] : "") === "POST");
 if ($isPost && isset($_POST["hostname"], $_POST["database"], $_POST["username"], $_POST["password"])) {
-if (!isset($_POST["csrf_token"]) || !hash_equals($csrfToken, (string)$_POST["csrf_token"])) {
+$postedToken = (isset($_POST["csrf_token"]) && is_string($_POST["csrf_token"])) ? $_POST["csrf_token"] : "";
+if (!hash_equals($csrfToken, $postedToken)) {
 $dbError = "Invalid or missing CSRF token. Please reload the page and try again.";
 } else {
-$_SESSION["hostname"] = trim((string)$_POST["hostname"]);
-$_SESSION["database"] = trim((string)$_POST["database"]);
-$_SESSION["username"] = trim((string)$_POST["username"]);
-$_SESSION["password"] = (string)$_POST["password"];
+$_SESSION["hostname"] = is_string($_POST["hostname"]) ? trim($_POST["hostname"]) : "";
+$_SESSION["database"] = is_string($_POST["database"]) ? trim($_POST["database"]) : "";
+$_SESSION["username"] = is_string($_POST["username"]) ? trim($_POST["username"]) : "";
+$_SESSION["password"] = is_string($_POST["password"]) ? $_POST["password"] : "";
 // The submitted credentials are about to live in this session: rotate the
 // session id and the CSRF token so neither can be fixated/replayed.
 session_regenerate_id(true);
-$_SESSION["csrf_token"] = bin2hex(random_bytes(32));
+$_SESSION["csrf_token"] = newCsrfToken();
 $csrfToken = (string)$_SESSION["csrf_token"];
 }
 }
@@ -199,9 +211,9 @@ $Security = ParsVT_Check_Requirements::getSecurityConf();
 <thead><tr><th scope="col">Parameter</th><th scope="col">Current value</th><th scope="col">Recommended</th><th scope="col">Status</th></tr></thead>
 <tbody>
 <?php foreach ($DbConf as $key => $item) {
-$itemStatus = $item["status"] ?? false;
-$itemCurrent = $item["current"] ?? "";
-$itemRecommended = $item["recommended"] ?? false;
+$itemStatus = isset($item["status"]) ? $item["status"] : false;
+$itemCurrent = isset($item["current"]) ? $item["current"] : "";
+$itemRecommended = isset($item["recommended"]) ? $item["recommended"] : false;
 $rowAttrs = "";
 if ($itemStatus) {
 $rowAttrs = 'class="blink_me danger"';
@@ -238,7 +250,7 @@ echo "</tr>";
 <use href="#icon-server" xlink:href="#icon-server"></use>
 </svg>
 </label>
-<input autocomplete="off" id="login-host" type="text" name="hostname" class="form-input" placeholder="Host name" value="<?php echo e($_POST["hostname"] ?? ""); ?>" required>
+<input autocomplete="off" id="login-host" type="text" name="hostname" class="form-input" placeholder="Host name" value="<?php echo e(isset($_POST["hostname"]) ? $_POST["hostname"] : ""); ?>" required>
 </div>
 <div class="form-field">
 <label for="login-database">
@@ -246,7 +258,7 @@ echo "</tr>";
 <use href="#icon-database" xlink:href="#icon-database"></use>
 </svg>
 </label>
-<input autocomplete="off" id="login-database" type="text" name="database" class="form-input" placeholder="Database name" value="<?php echo e($_POST["database"] ?? ""); ?>" required>
+<input autocomplete="off" id="login-database" type="text" name="database" class="form-input" placeholder="Database name" value="<?php echo e(isset($_POST["database"]) ? $_POST["database"] : ""); ?>" required>
 </div>
 <div class="form-field">
 <label for="login-username">
@@ -254,7 +266,7 @@ echo "</tr>";
 <use href="#icon-user" xlink:href="#icon-user"></use>
 </svg>
 </label>
-<input autocomplete="username" id="login-username" type="text" name="username" class="form-input" placeholder="Username" value="<?php echo e($_POST["username"] ?? ""); ?>" required>
+<input autocomplete="username" id="login-username" type="text" name="username" class="form-input" placeholder="Username" value="<?php echo e(isset($_POST["username"]) ? $_POST["username"] : ""); ?>" required>
 </div>
 <div class="form-field">
 <label for="login-password">
@@ -287,8 +299,8 @@ echo "</tr>";
 <?php
 foreach ($Libraries as $key => $item) {
 $help = $signature = "";
-$itemStatus = $item["status"] ?? "No";
-$itemMandatory = $item["mandatory"] ?? false;
+$itemStatus = isset($item["status"]) ? $item["status"] : "No";
+$itemMandatory = isset($item["mandatory"]) ? $item["mandatory"] : false;
 if ($itemStatus == "No" && $itemMandatory) {
 $signature = ' class="blink_me danger" ';
 } elseif ($itemStatus == "No") {
@@ -321,9 +333,9 @@ echo "<tr " . $signature . " " . $help . "><td>" . e($key) . "</td><td>" . ($ite
 <tbody>
 <?php
 foreach ($STABILITYCONF as $key => $item) {
-$itemIncorrect = $item["incorrect"] ?? false;
-$itemCurrent = $item["current"] ?? "";
-$itemRecommended = $item["recommended"] ?? false;
+$itemIncorrect = isset($item["incorrect"]) ? $item["incorrect"] : false;
+$itemCurrent = isset($item["current"]) ? $item["current"] : "";
+$itemRecommended = isset($item["recommended"]) ? $item["recommended"] : false;
 $rowAttrs = "";
 if ($itemIncorrect) {
 $rowAttrs = 'class="blink_me danger"';
@@ -358,7 +370,7 @@ echo "</tr>";
 <th scope="col">Status</th>
 </tr>
 </thead>
-<tbody><?php foreach ($Security as $key => $item) {$itemStatus = $item["status"] ?? false;$rowAttrs = "";if ($itemStatus) {$rowAttrs = 'class="blink_me danger"';if (!empty($item["help"])) {$rowAttrs .= ' data-toggle="tooltip" title="' . e($item["help"]) . '"';}}echo "<tr " . $rowAttrs . ">";echo "<td>" . e($key) . "</td><td>" . e($item["current"] ?? "") . "</td><td>" . e($item["recommended"] ?? "") . "</td><td>" . ($itemStatus ? ParsVT_Check_Requirements::$no : ParsVT_Check_Requirements::$yes) . "</td></tr>";}?></tbody>
+<tbody><?php foreach ($Security as $key => $item) {$itemStatus = isset($item["status"]) ? $item["status"] : false;$rowAttrs = "";if ($itemStatus) {$rowAttrs = 'class="blink_me danger"';if (!empty($item["help"])) {$rowAttrs .= ' data-toggle="tooltip" title="' . e($item["help"]) . '"';}}echo "<tr " . $rowAttrs . ">";echo "<td>" . e($key) . "</td><td>" . e(isset($item["current"]) ? $item["current"] : "") . "</td><td>" . e(isset($item["recommended"]) ? $item["recommended"] : "") . "</td><td>" . ($itemStatus ? ParsVT_Check_Requirements::$no : ParsVT_Check_Requirements::$yes) . "</td></tr>";}?></tbody>
 </table>
 </div>
 </section>
@@ -441,7 +453,7 @@ echo "</tr>";
 </li>
 <?php if ($connection) { ?>
 <li>
-<a href="<?php echo e($_SERVER["SCRIPT_NAME"] ?? "/index.php"); ?>?action=reset&amp;token=<?php echo e($csrfToken); ?>">
+<a href="<?php echo e(isset($_SERVER["SCRIPT_NAME"]) ? $_SERVER["SCRIPT_NAME"] : "/index.php"); ?>?action=reset&amp;token=<?php echo e($csrfToken); ?>">
 <svg aria-hidden="true" focusable="false" viewBox="0 0 512 512">
 <use href="#icon-logout" xlink:href="#icon-logout"></use>
 </svg>
